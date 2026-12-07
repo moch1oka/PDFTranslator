@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.venv_mineru/
+
+# Runtime state (created by the program)
+config/config.json
+config/*.tmp
+data/
+logs/
+.pdftrans_cache/
+fonts/*
+!fonts/.gitkeep
+
+# Downloaded on first use
+tools/deeplx/
+
+# MinerU server storage when started from the repository root
+blobs/
+.mineru-service.lock
+
+# Test data and outputs (tests/gen_test_pdfs.py regenerates the PDFs)
+tests/data/
+tests/out*/
+
+# Translation projects and outputs next to PDFs
+*.pdftrans.json
+*.pdftrans/
+*.vi.pdf
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

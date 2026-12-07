@@ -1,0 +1,18 @@
+pymupdf>=1.24
+numpy
+opencv-python
+Pillow
+PyQt6
+qtpy
+requests
+natsort
+pywin32; sys_platform == "win32"
+winsdk; sys_platform == "win32"   # Windows OCR module (optional)
+pytest                            # tests only
+# Optional, not installed by default:
+# - inpainters aot / lama_mpe / lama_large_512px and the ctd detector on GPU need torch
+#   (CPU build: pip install torch --index-url https://download.pytorch.org/whl/cpu);
+#   ctd on GPU also needs torchvision. ctd on CPU runs the ONNX model through OpenCV.
+# - pyclipper / shapely: ctd uses an OpenCV fallback when they are missing.
+# - ctranslate2 sentencepiece transformers: the offline m2m100 translator.
+# Model weights go to data/models (downloaded on first use, sha256-checked).
