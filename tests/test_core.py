@@ -183,6 +183,46 @@ def test_fit_widen_then_spacing_then_push():
     assert below.xyxy[1] >= a.xyxy[3] - 1e-6      # pushed down, no overlap
 
 
+def _lines(b):
+    from pdftranslator.textfit.fit import layout_for_block
+    return layout_for_block(b).lines
+
+
+LABEL = 'Động mạch vành chính bên trái'
+
+
+def test_fit_widens_only_as_needed():
+    """Widening keeps the box height (2 lines) instead of jumping to one long line."""
+    b = _blk([50, 50, 110, 82], LABEL)
+    r = fit_page([b], [], FitOptions(595, 842))
+    assert b.id in r.fitted and len(_lines(b)) == 2
+    assert b.xyxy[1] == 50 and b.xyxy[3] == 82 and 60 < b.xyxy[2] - b.xyxy[0] < 110
+
+
+def test_fit_label_shrinks_spacing_before_widening():
+    """A figure label a little too tall keeps its width; the line spacing gives."""
+    img = {'xref': 1, 'bbox': [40, 40, 400, 400]}
+    b = _blk([100, 100, 160, 124], 'Động mạch vành phải')
+    assert len(_lines(b)) == 2
+    r = fit_page([b], [img], FitOptions(595, 842))
+    assert b.id in r.fitted
+    assert b.xyxy[0] == 100 and b.xyxy[2] == 160 and len(_lines(b)) == 2
+    assert b.line_spacing < 1.4 and b.font_size == 12
+
+
+def test_fit_label_stays_on_figure():
+    """A label near the image edge grows down inside the image rather than out of it, even
+    when a previous fit left it sticking out (children are found from the original box)."""
+    img = {'xref': 1, 'bbox': [40, 40, 300, 300]}
+    b = _blk([230, 100, 290, 132], LABEL)
+    b.xyxy = [230, 100, 500, 132]                 # stale result of an earlier fit
+    b.orig_xyxy = [230, 100, 290, 132]
+    r = fit_page([b], [img], FitOptions(595, 842))
+    assert b.id in r.fitted
+    assert b.xyxy[0] == 230 and b.xyxy[2] <= 300 and b.xyxy[3] > 132
+    assert len(_lines(b)) == 3 and img.get('moved_to') is None
+
+
 def test_fit_revert_when_out_of_page():
     huge = 'Chữ ' * 4000
     a = _blk([50, 700, 300, 720], huge)
@@ -199,6 +239,15 @@ def test_fit_locked_block_not_moved():
     lk = _blk([50, 90, 545, 110], 'khóa', locked=True)
     r = fit_page([a, lk], [], FitOptions(595, 842))
     assert lk.xyxy == [50, 90, 545, 110]
+    # nothing below may move: the box grows upwards into the free space instead
+    assert a.id in r.fitted and a.xyxy[1] < 50 and a.xyxy[3] <= 90
+
+
+def test_fit_locked_block_no_room_above():
+    a = _blk([50, 20, 200, 50], 'Một đoạn văn bản tiếng Việt khá dài để kiểm tra. ' * 6)
+    lk = _blk([50, 60, 545, 80], 'khóa', locked=True)
+    r = fit_page([a, lk], [], FitOptions(595, 842))
+    assert lk.xyxy == [50, 60, 545, 80]
     assert a.id in r.reverted
 
 

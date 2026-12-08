@@ -6,6 +6,7 @@ check runs on a page range afterwards. ``finish_code`` bits let CONTINUE skip do
 """
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
@@ -19,6 +20,7 @@ from pdftranslator.utils.proj_pdftrans import ProjPdfTrans, RunStatus
 from pdftranslator.utils.textblock import merge_detections, sort_blocks
 
 STEPS = ('detect', 'ocr', 'inpaint', 'translate', 'fit')
+
 STEP_FLAG = {'detect': RunStatus.FIN_DET, 'ocr': RunStatus.FIN_OCR, 'inpaint': RunStatus.FIN_INPAINT,
              'translate': RunStatus.FIN_TRANSLATE, 'fit': RunStatus.FIN_FIT}
 MODULE_OF_STEP = {'detect': 'textdetector', 'ocr': 'ocr', 'inpaint': 'inpainter', 'translate': 'translator'}
@@ -112,6 +114,11 @@ class Pipeline:
         set_block_colors_from_image(self.proj, i, [b for b in res.blocks if id(b) not in old])
         with self.proj.lock:
             page.blocks = merge_detections(existing, res.blocks, pcfg.module.dedup_iou, pcfg.module.dedup_contain)
+            from pdftranslator.utils.textblock import harmonize_label_sizes
+            W, H = page.size_pt or (0, 0)
+            scans = {im['xref'] for im in page.images
+                     if W and H and (im['bbox'][2] - im['bbox'][0]) * (im['bbox'][3] - im['bbox'][1]) >= 0.6 * W * H}
+            harmonize_label_sizes([b for b in page.blocks if id(b) not in old], scans=scans)
             for (xref, occ), mask in res.masks.items():
                 old = self.proj.load_mask(i, xref, occ) if opts.keep_existing_blocks else None
                 if old is not None and old.shape == mask.shape:
@@ -139,17 +146,43 @@ class Pipeline:
         total = sum(len(t) for t in texts.values())
         # a page mostly in the target language already: only clearly foreign text is translated
         mostly = total > 0 and sum(len(texts[k]) for k in same) >= 0.5 * total
+        # words the target-language text of the page itself uses as they are ("So sánh
+        # Sarcoidosis với Lymphoma"): a table header "Sarcoidosis" needs no translation
+        own = {w.casefold() for k in same for w in re.findall(r'\w+', texts[k])} if mostly else set()
+        hidden = any(b.source == 'pdf_hidden' for b in blocks)
         n = 0
         for b in blocks:
             if b.keep_original not in ('user', 'never') and not b.locked and b.id in texts:
                 t = texts[b.id]
-                keep = on and (nothing_to_translate(t) or b.id in same or (mostly and not clearly_foreign(t, tgt)))
+                if b.source in ('pdf_hidden', 'image'):
+                    # only handwriting / specks besides dotted blanks ("..... Tht~ --~~.? ....",
+                    # an answer written on a line): nothing to translate, the pixels stay
+                    from pdftranslator.utils.ocrfix import fix_ocr_text
+                    if nothing_to_translate(fix_ocr_text(t, pcfg.module.translate_source).replace('.', ' ')):
+                        t = ''
+                # on such a page a lone lower-case word is the tail of a target-language line
+                # ("Thùy đỉnh, vỏ trán trước, hồi đai, / amydala"), not a foreign label
+                tail = mostly and len(t.split()) == 1 and t.strip()[:1].islower()
+                words = re.findall(r'\w+', t)
+                tail = tail or (mostly and 0 < len(words) <= 3 and all(w.casefold() in own for w in words))
+                # a lone abbreviation ("RV", "LA") or a boxed number OCR'd as capitals ("CD"
+                # for "1" -> "Đĩa CD"): nothing to translate
+                abbr = re.fullmatch(r'[A-Z]{1,3}', t.strip()) is not None
+                # a sign drawn in an illustration of a scan ("IMMIGRATION", "RECEPTION"): part
+                # of the art (the scan's OCR layer skipped it), small and often tilted - erasing
+                # it wipes the sign board and the translation never fits it
+                sign = b.source == 'image' and not b.bubble and not b.role and hidden \
+                    and re.fullmatch(r'[A-Z]{4,}', t.strip()) is not None
+                keep = on and (nothing_to_translate(t) or b.id in same or tail or abbr or sign
+                               or (mostly and not clearly_foreign(t, tgt)))
                 cell = pcfg.module.keep_short_table_cells and b.role == 'table_cell' and len(t.split()) <= 2
                 b.keep_original = 'auto' if keep or cell else ''
             n += b.keeps_original
         return n
 
     def run_inpaint(self, i: int, opts: RunOptions) -> None:
+        from pdftranslator.modules.inpaint.base import mark_bubbles
+        mark_bubbles(self.proj, i)
         self.mark_keep_original(i)
         self.modules.get('inpainter').inpaint_page(self.proj, i, self.stop_event)
 
@@ -159,12 +192,19 @@ class Pipeline:
         self.modules.get('translator').translate_blocks(blocks, self.stop_event, proj=self.proj, page_idx=i)
         # text in an image that came back unchanged (a name, a code) keeps its original
         # pixels: inpaint the page again without it
-        if opts.steps.get('inpaint') and any(b.keep_original == 'same' and b.source in ('image', 'pdf_hidden')
+        if opts.steps.get('inpaint') and any(b.keep_original in ('same', 'unreadable')
+                                             and b.source in ('image', 'pdf_hidden')
                                              for b in blocks):
             self.modules.get('inpainter').inpaint_page(self.proj, i, self.stop_event)
 
     def run_fit(self, i: int, opts: Optional[RunOptions] = None, only_ids=None, refit_manual: bool = False):
-        return fit_page_blocks(self.proj, i, only_ids=only_ids, refit_manual=refit_manual)
+        rep = fit_page_blocks(self.proj, i, only_ids=only_ids, refit_manual=refit_manual)
+        # text in an image the translation cannot fit at the original size without breaking a
+        # word ("Đơ / n vị" on a narrow tab): the original pixels look better than a chopped
+        # word - kept, flagged for a hand fix, the page inpainted again without it
+        if only_ids is None and opts is not None and opts.steps.get('inpaint') and keep_unfit(self.proj.page(i).blocks):
+            self.modules.get('inpainter').inpaint_page(self.proj, i, self.stop_event)
+        return rep
 
     # ---- driver ---------------------------------------------------------------
     def run(self, opts: RunOptions) -> Dict[str, List]:
@@ -233,6 +273,40 @@ class Pipeline:
         render_pdf(self.proj, out_path, pages=pages, default_font_path=pcfg.pdf.default_font_path,
                    progress=progress, stop_event=self.stop_event)
         return out_path
+
+
+def keep_unfit(blocks) -> int:
+    """Blocks in an image whose fit was reverted with a word wider than the box: kept as
+    they are (``keep_original = 'unfit'``). Returns how many.
+
+    >>> from pdftranslator.utils.textblock import PdfTextBlock
+    >>> b = PdfTextBlock([0, 0, 20, 30], source='image', font_size=12, text=['Unit 79'], translation='Đơn vị 79')
+    >>> b.fit_state = 'reverted'
+    >>> keep_unfit([b]), b.keep_original, b.translation
+    (1, 'unfit', '')
+    >>> c = PdfTextBlock([0, 0, 200, 30], source='image', font_size=12, text=['Unit 79'], translation='Bài 79')
+    >>> c.fit_state = 'reverted'
+    >>> keep_unfit([c]), c.keep_original
+    (0, '')
+    """
+    from pdftranslator.textfit.fit import block_font_path
+    from pdftranslator.textfit.metrics import TextMeasure
+    n = 0
+    for b in blocks:
+        if b.source != 'image' or b.fit_state != 'reverted' or b.locked or b.keep_original in ('user', 'never') \
+                or not b.translation.strip() or getattr(b, 'direction', 'h') == 'v':
+            continue
+        try:
+            m = TextMeasure(block_font_path(b, pcfg.pdf.default_font_path), b.font_size)
+        except Exception:
+            continue
+        if any(m.width(w) > (b.x1 - b.x0) + 0.01 for w in b.translation.split()):
+            b.translation, b.keep_original = '', 'unfit'
+            b.fit_state = 'none'
+            b.caution = {'code': 'fit_unfit_kept', 'message': 'Bản dịch không vừa khung trong ảnh ở cỡ chữ gốc '
+                                                                '(phải bẻ giữa từ); đã giữ chữ gốc, cần sửa tay.'}
+            n += 1
+    return n
 
 
 def fit_page_blocks(proj: ProjPdfTrans, i: int, only_ids=None, refit_manual: bool = False):

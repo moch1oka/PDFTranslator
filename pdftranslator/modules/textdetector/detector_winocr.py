@@ -29,7 +29,15 @@ def clean_line_text(text: str) -> str:
     'superior'
     >>> clean_line_text('vena cava'), clean_line_text('----')
     ('vena cava', '')
+
+    A dot at the end of a word is a hyphen read wrong ("Left hilum-" / "Left pulmonary"):
+
+    >>> clean_line_text('Left hilum•'), clean_line_text('• Right atrium'), clean_line_text('(4•chamber view)')
+    ('Left hilum-', 'Right atrium', '(4-chamber view)')
     """
+    text = re.sub(r'(?<=[A-Za-z0-9])[•·](?=[A-Za-z0-9])', '-', text.strip())
+    text = re.sub(r'(?<=[A-Za-z])[•·]$', '-', text)
+    text = re.sub(r'^[•·]\s+', '', text)
     return ' '.join(_JUNK.sub(' ', text).split())
 
 
@@ -104,6 +112,61 @@ def group_label_lines(lines: List[List[float]], texts: List[str] = None) -> List
     return groups
 
 
+def unskew_rect(r: List[float], angle: float, cx: float, cy: float) -> List[float]:
+    """A word box of Windows OCR back in image coordinates. When the engine finds the text
+    skewed (``OcrResult.TextAngle``, clockwise degrees about the image centre) its word boxes
+    are in the straightened image: a label on an ultrasound came out 15 px above itself. The
+    box centre is turned back; the size stays (labels are upright, the skew is the engine's).
+
+    >>> [round(v) for v in unskew_rect([24, 210, 114, 252], -7.5, 484.5, 316.5)]
+    [16, 265, 106, 307]
+    >>> unskew_rect([1, 2, 3, 4], 0.0, 50, 50)
+    [1, 2, 3, 4]
+    """
+    if not angle:
+        return list(r)
+    import math
+    a = math.radians(angle)
+    ca, sa = math.cos(a), math.sin(a)
+    mx, my = (r[0] + r[2]) / 2.0 - cx, (r[1] + r[3]) / 2.0 - cy
+    nx, ny = cx + mx * ca - my * sa, cy + mx * sa + my * ca
+    hw, hh = (r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0
+    return [nx - hw, ny - hh, nx + hw, ny + hh]
+
+
+def merge_readings(a: Tuple[List[List[float]], List[str]], b: Tuple[List[List[float]], List[str]],
+                   ascii_only: bool = True) -> Tuple[List[List[float]], List[str]]:
+    """Lines of two OCR passes over one image. A line of ``b`` that overlaps exactly one line
+    of ``a`` (more than half of the smaller) replaces it when it reads cleaner
+    (``reading_quality``); one that overlaps none is added; one that spans several lines of
+    ``a`` is dropped (the first pass split them).
+
+    >>> a = ([[0, 0, 40, 10], [0, 20, 30, 30]], ['iftight', 'P4t lower'])
+    >>> b = ([[1, 0, 45, 10], [0, 40, 30, 50], [0, 19, 31, 31]], ['Right heart', 'lobe', 'Ro4t lower'])
+    >>> merge_readings(a, b)[1]
+    ['Right heart', 'P4t lower', 'lobe']
+    """
+    from pdftranslator.utils.ocrfix import reading_quality
+    lines, texts = [list(r) for r in a[0]], list(a[1])
+
+    def ov(r, q):
+        iw = min(r[2], q[2]) - max(r[0], q[0])
+        ih = min(r[3], q[3]) - max(r[1], q[1])
+        if iw <= 0 or ih <= 0:
+            return 0.0
+        return iw * ih / max(1e-6, min((r[2] - r[0]) * (r[3] - r[1]), (q[2] - q[0]) * (q[3] - q[1])))
+    n_a = len(lines)
+    for r, t in zip(*b):
+        hits = [i for i in range(n_a) if ov(lines[i], r) > 0.5]
+        if not hits:
+            if not any(ov(q, r) > 0.2 for q in lines):
+                lines.append(list(r))
+                texts.append(t)
+        elif len(hits) == 1 and reading_quality(t, ascii_only) > reading_quality(texts[hits[0]], ascii_only):
+            lines[hits[0]], texts[hits[0]] = list(r), t
+    return lines, texts
+
+
 def infer_align(lines: List[List[float]]) -> str:
     """Alignment of a multi-line label from its line edges (one line: 'left').
 
@@ -165,23 +228,46 @@ class WindowsOCRTextDetector(TextDetectorBase):
         return asyncio.run(run())
 
     def read_lines(self, img: np.ndarray, max_scale: float = None) -> Tuple[List[List[float]], List[str]]:
-        """OCR lines of ``img`` (RGB): boxes in ``img`` pixels and cleaned texts."""
+        """OCR lines of ``img`` (RGB): boxes in ``img`` pixels and cleaned texts.
+
+        Without ``max_scale`` (detecting), the image is read twice: as it is, and in grey one
+        step larger. Small labels on photos and X-rays read differently each time ("iftight
+        jorder" / "Right heart border"); per line the cleaner reading is kept
+        (``merge_readings``) and lines only one pass found are added."""
         if not self.all_model_loaded():
             self.load_model()
         if not self._ocr.all_model_loaded():  # 'auto' language followed a new source language
             self._ocr.load_model()
         h, w = img.shape[:2]
         ms = float(self.get_param_value('max_scale')) if max_scale is None else max_scale
+        first = self._read_once(img, ms)
+        if max_scale is not None or 2400.0 / max(h, w) <= 1.0:
+            return first
+        gray = cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
+        second = self._read_once(gray, ms + 1.0)
+        return merge_readings(first, second, ascii_only=self._ocr_is_english())
+
+    def _ocr_is_english(self) -> bool:
+        try:
+            return str(getattr(self._ocr, '_tag', '') or '').lower().startswith('en')
+        except Exception:
+            return False
+
+    def _read_once(self, img: np.ndarray, ms: float) -> Tuple[List[List[float]], List[str]]:
+        h, w = img.shape[:2]
         s = max(1.0, min(ms, 2400.0 / max(h, w)))
         big = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC) if s > 1 else img
         res = self._recognize(np.ascontiguousarray(big))
+        angle = float(res.text_angle or 0.0)
+        bh, bw = big.shape[:2]
         lines: List[List[float]] = []
         texts: List[str] = []
         for ln in res.lines:
             words = []
             for wd in ln.words:
                 r = wd.bounding_rect
-                words.append(([r.x / s, r.y / s, (r.x + r.width) / s, (r.y + r.height) / s], wd.text))
+                x0, y0, x1, y1 = unskew_rect([r.x, r.y, r.x + r.width, r.y + r.height], angle, bw / 2.0, bh / 2.0)
+                words.append(([x0 / s, y0 / s, x1 / s, y1 / s], wd.text))
             for part in split_words(words):
                 t = clean_line_text(' '.join(t for _, t in part))
                 if not any(c.isalnum() for c in t):

@@ -2,6 +2,7 @@
 Change vs BT: provider errors are raised instead of silently returning ''."""
 import html
 import json
+import re
 import time
 from typing import Dict, List
 
@@ -54,7 +55,8 @@ class TransGoogle(BaseTranslator):
             time.sleep(min(30.0, 2.0 * 3 ** attempt))  # 2, 6, 18 s
 
     def _one(self, text: str, src: str, tgt: str) -> str:
-        payload = [[[text], src, tgt], 'wt_lib']
+        # the endpoint takes HTML: a plain newline is lost, <br> comes back
+        payload = [[[html.escape(text, quote=False).replace('\n', '<br>')], src, tgt], 'wt_lib']
         r = self._post(payload)
         try:
             data = r.json()
@@ -66,7 +68,7 @@ class TransGoogle(BaseTranslator):
             out = first if isinstance(first, str) else (first[0] if isinstance(first, list) and first else None)
         if out is None:
             raise ProviderError(f'Unexpected Google Translate reply: {str(data)[:200]}')
-        return html.unescape(out)
+        return html.unescape(re.sub(r'\s*<br\s*/?>\s*', '\n', out))
 
     def _translate(self, src_list: List[str]) -> List[str]:
         src = self.lang_map.get(self.lang_source, 'auto')

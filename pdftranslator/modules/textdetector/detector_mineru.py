@@ -46,6 +46,60 @@ def _derotate_fn(page):
     return f
 
 
+def _split_at_valleys(counts: np.ndarray, a: int, b: int) -> List[List[int]]:
+    """Rows ``a:b`` of one ink run cut where two text lines touch (a descender of one line
+    reaching the capitals of the next: "Appendix 1" / "Regular and irregular verbs"): the
+    run is cut at its emptiest row in the middle part when that row has under 12% of the
+    run's ink peak and both parts hold a dense band (x-height) of their own.
+
+    >>> line = [2, 30, 30, 30, 30, 30, 2]
+    >>> _split_at_valleys(np.array(line + [1] + line, float), 0, 15)
+    [[0, 7], [8, 15]]
+    >>> _split_at_valleys(np.array(line, float), 0, 7)
+    [[0, 7]]
+    """
+    if b - a < 8:
+        return [[a, b]]
+    p = counts[a:b]
+    lo, hi = int(0.25 * len(p)), int(0.75 * len(p)) + 1
+    k = lo + int(np.argmin(p[lo:hi]))
+    peak = float(p.max())
+    if peak <= 0 or p[k] >= 0.12 * peak:
+        return [[a, b]]
+    dense = lambda q: q.size and (q >= 0.5 * peak).sum() >= 2  # noqa: E731
+    if not (dense(p[:k]) and dense(p[k + 1:])):
+        return [[a, b]]
+    return _split_at_valleys(counts, a, a + k) + _split_at_valleys(counts, a + k + 1, b)
+
+
+def xheight_font_size(img: np.ndarray, bbox, box, dpi: float) -> Optional[float]:
+    """Font size of one text line from its x-height: the longest band of rows holding at
+    least 40% of the line's ink peak, over 0.48 em. Ink height alone overstates it when a
+    line has brackets, slashes and descenders ("In/on/at (other uses)": 1.27 em of ink).
+    ``img`` is the raster of ``bbox`` (pt), ``box`` the line (pt). None when unclear."""
+    import cv2
+    k = dpi / 72.0
+    y0, y1 = int(round((box[1] - bbox[1]) * k)), int(round((box[3] - bbox[1]) * k))
+    x0, x1 = int(round((box[0] - bbox[0]) * k)), int(round((box[2] - bbox[0]) * k))
+    sub = img[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+    if sub.size == 0 or min(sub.shape[:2]) < 4:
+        return None
+    gray = cv2.cvtColor(sub, cv2.COLOR_RGB2GRAY) if sub.ndim == 3 else sub
+    _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    if cv2.countNonZero(bw) > bw.size / 2:
+        bw = 255 - bw
+    p = (bw > 0).sum(axis=1)
+    if p.max() <= 0:
+        return None
+    best = run = 0
+    for v in p >= 0.4 * p.max():
+        run = run + 1 if v else 0
+        best = max(best, run)
+    if best < 3:
+        return None
+    return best / k / 0.48
+
+
 def split_text_lines(img: np.ndarray, bbox, dpi: float) -> List[List[float]]:
     """Horizontal text lines inside a raster crop of ``bbox`` (pt) -> line boxes in pt.
 
@@ -74,12 +128,17 @@ def split_text_lines(img: np.ndarray, bbox, dpi: float) -> List[List[float]]:
     if not runs:
         return []
     med = float(np.median([b - a for a, b in runs]))
+    longest = max(b - a for a, b in runs)
+    ref = float(np.median([b - a for a, b in runs if b - a >= 0.5 * longest]))   # a full line
     merged = [runs[0]]
     for a, b in runs[1:]:
-        if a - merged[-1][1] <= max(1, 0.2 * med):   # i-dots, accents, broken strokes
+        # i-dots, accents, broken strokes: a small run close by (two full lines stay apart)
+        if a - merged[-1][1] <= max(1, 0.2 * med) and min(b - a, merged[-1][1] - merged[-1][0]) < 0.6 * ref:
             merged[-1][1] = b
         else:
             merged.append([a, b])
+    counts = ink.sum(axis=1).astype(float)
+    merged = [r for a, b in merged for r in _split_at_valleys(counts, a, b)]
     med = float(np.median([b - a for a, b in merged]))
     s = 72.0 / dpi
     out = []
@@ -176,7 +235,9 @@ class MinerUDetector(TextDetectorBase):
         'lang': {'type': 'editor', 'value': 'en', 'display_name': 'Document language'},
         'timeout_s': {'value': 900, 'display_name': 'Timeout (s)'},
         'poll_interval_s': {'value': 3.0, 'display_name': 'Poll interval (s)'},
-        'max_pages_per_request': {'value': 0, 'display_name': 'Pages per request (0 = whole file; cloud max 600)'},
+        'max_pages_per_request': {'value': 20, 'display_name': 'Pages per request (0 = whole file; cloud max 600)',
+                                  'description': 'A book is sent in parts; each finished part is cached, so a '
+                                                 'stopped or failed run resumes after it.'},
         'raster_detector': {'type': 'selector', 'options': ['auto', 'ctd', 'windows_ocr_text', 'opencv_text', 'none'],
                             'value': 'auto', 'display_name': 'Raster detector on images',
                             'description': 'Detector run afterwards on the page images to add hardsub text boxes. '
@@ -255,7 +316,8 @@ class MinerUDetector(TextDetectorBase):
             if self._client is None:
                 self.load_model()
             LOGGER.info(f'MinerU ({self.get_param_value("endpoint_type")}) parsing {osp.basename(proj.pdf_path)} ...')
-            mid = self._client.parse(proj.pdf_path, stop_event)
+            # finished chunks of a long book are kept, so a stopped run resumes
+            mid = self._client.parse(proj.pdf_path, stop_event, chunk_dir=path[:-len('.middle.json')] + '.chunks')
             os.makedirs(osp.dirname(path), exist_ok=True)
             tmp = path + '.tmp'
             with open(tmp, 'w', encoding='utf8') as f:
@@ -321,6 +383,9 @@ class MinerUDetector(TextDetectorBase):
                 if any(intersection_area(tb.bbox, b.xyxy) / area > 0.3 for b in blocks):
                     continue
                 blocks.append(self._scan_block(tb, page_idx, proj.page(page_idx).images, dls, proj))
+        if any(b.source == 'pdf_hidden' and b.role == 'figure_label' for b in blocks):
+            from pdftranslator.utils.textblock import join_broken_labels
+            join_broken_labels(blocks, self._doc_vocab(proj))
         self._reread_hidden_labels(proj, page_idx, blocks, warnings)
         res = DetectResult(blocks=blocks, image_regions=[list(r) for r in (mp.image_regions if mp else [])],
                            warnings=warnings)
@@ -419,7 +484,10 @@ class MinerUDetector(TextDetectorBase):
                     break
                 every.append(texts)
                 letters = sum(c.isalpha() for t in texts for c in t)
-                if texts and letters >= 0.5 * sum(c.isalpha() for t in b.text for c in t):
+                # a whole reading has every line and most letters: a partial one ("Medial" /
+                # "flex femoral" for "Medial circum- / flex femoral / artery") loses words
+                if texts and len(texts) >= len(b.text) and \
+                        letters >= 0.8 * sum(c.isalpha() for t in b.text for c in t):
                     reads.append((dpi, boxes, texts))
             known = self._doc_vocab(proj)
             best = best_reading([list(b.text)] + [r[2] for r in reads], known) if reads else 0
@@ -504,6 +572,7 @@ class MinerUDetector(TextDetectorBase):
 
     def _scan_block(self, tb, page_idx: int, page_images: List[Dict], dls: float, proj=None) -> PdfTextBlock:
         lines = [l for l in tb.lines if l.text.strip()] or []
+        xfs = []   # font sizes from the x-height of raster lines
         cx, cy = (tb.bbox[0] + tb.bbox[2]) / 2, (tb.bbox[1] + tb.bbox[3]) / 2
         im = next((im for im in page_images
                    if im['bbox'][0] <= cx <= im['bbox'][2] and im['bbox'][1] <= cy <= im['bbox'][3]), None)
@@ -531,6 +600,9 @@ class MinerUDetector(TextDetectorBase):
                 if best is None or score > best[0]:
                     best = (score, a, [from_frame(r, W, H, a) for r in fl])
             _, angle, boxes = best
+            if boxes and angle == 0:
+                xfs = [v for v in (xheight_font_size(np.ascontiguousarray(crop[..., :3]), tb.bbox, r, _SPLIT_DPI)
+                                   for r in boxes) if v]
             if boxes:
                 shown = int(proj.doc.page(page_idx).rotation or 0)
                 # several lines: OCR reads each; text sideways on screen: MinerU read it sideways
@@ -551,6 +623,8 @@ class MinerUDetector(TextDetectorBase):
         if infos:
             hs = sorted(l.bbox[3] - l.bbox[1] for l in infos)
             b.font_size = max(4.0, round(hs[len(hs) // 2] / 0.78, 2))
+            if xfs:   # brackets / descenders make ink taller than the letters
+                b.font_size = max(4.0, round(min(b.font_size, sorted(xfs)[len(xfs) // 2]), 2))
             if len(infos) >= 2:
                 d = sorted(infos[k + 1].baseline - infos[k].baseline for k in range(len(infos) - 1))
                 b.line_spacing = round(max(0.8, d[len(d) // 2] / b.font_size), 3)

@@ -106,6 +106,18 @@ def render_page(out: fitz.Document, proj: ProjPdfTrans, page_idx: int, default_f
     # takes positions in unrotated space; rotated text is laid out in its frame and turned
     # around the frame origin with ``morph`` (Matrix(a) gives PyMuPDF line dir == angle).
     W, H = (lambda r: (r.width, r.height))(unrotated_rect(page))
+    # larger speech bubbles drawn for translations too long for the original one
+    for blk in pdata.blocks:
+        d = (blk.bubble or {}).get('draw')
+        if not d or not blk.translation.strip() or blk.keeps_original:
+            continue
+        r = fitz.Rect(d)
+        rad = blk.bubble.get('radius') or [0, 0]
+        radius = (min(0.5, max(0.0, rad[0]) / max(1.0, r.width)), min(0.5, max(0.0, rad[1]) / max(1.0, r.height)))
+        page.draw_rect(r, color=tuple(c / 255 for c in blk.bubble.get('stroke') or (0, 0, 0)),
+                       fill=tuple(c / 255 for c in blk.bubble.get('fill') or (255, 255, 255)),
+                       width=float(blk.bubble.get('stroke_w') or 1.0),
+                       radius=radius if min(radius) > 0 else None, overlay=True)
     writers: Dict[str, fitz.TextWriter] = {}
     colors: Dict[str, tuple] = {}
     for blk in pdata.blocks:

@@ -81,6 +81,17 @@ def test_v1_tasks_flow_auto_detect():
         assert [p['page_idx'] for p in mid['extensions']['docvortex_layout']['pages']] == [0, 1]
 
 
+def test_chunks_are_kept_and_resumed(tmp_path):
+    with FakeMinerU(mode='v1', token='k', async_polls=1) as srv:
+        c = make_client('local_v1', api_url=srv.url, api_key='k', poll_interval_s=0.05, max_pages_per_request=1)
+        first = c.parse(osp.join(DATA, 't8_shared_xref.pdf'), chunk_dir=str(tmp_path))
+        assert sorted(p.name for p in tmp_path.iterdir()) == ['p1-1.json', 'p2-2.json']
+        (tmp_path / 'p2-2.json').unlink()   # as if the run stopped before the second chunk
+        n_tasks = len(srv.v1_tasks)
+        again = c.parse(osp.join(DATA, 't8_shared_xref.pdf'), chunk_dir=str(tmp_path))
+        assert len(srv.v1_tasks) == n_tasks + 1 and again == first
+
+
 @pytest.mark.parametrize('sync', [False, True])
 def test_file_parse_v1_flow(sync):
     with FakeMinerU(mode='file_parse', fp_sync=sync, async_polls=2) as srv:

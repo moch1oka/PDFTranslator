@@ -67,6 +67,13 @@ def glyph_color(img: np.ndarray, rects) -> Optional[List[int]]:
     >>> im = np.full((20, 60, 3), (20, 40, 120), np.uint8); im[6:14, 5:55] = (250, 220, 30)
     >>> glyph_color(im, [[0, 0, 60, 20]])
     [250, 220, 30]
+
+    Thin dark strokes with grey anti-aliased edges give the dark ink, not the grey:
+
+    >>> im = np.full((20, 60, 3), 255, np.uint8)
+    >>> for x in range(5, 55, 4): im[5:15, x] = 20; im[5:15, x + 1] = 150
+    >>> glyph_color(im, [[0, 0, 60, 20]])
+    [20, 20, 20]
     """
     m = text_mask_in_rects(img, rects, dilate=0)
     if not m.any():
@@ -84,6 +91,14 @@ def glyph_color(img: np.ndarray, rects) -> Optional[List[int]]:
     c, b = np.median(fg, axis=0), np.median(bg, axis=0)
     if np.abs(c - b).max() < 40:  # no readable contrast: leave the colour alone
         return None
+    # thin strokes of small labels are mostly anti-aliased edge: their median is grey (140
+    # for black 5 pt labels). The quarter of glyph pixels farthest from the background is
+    # the ink itself.
+    lum = fg @ np.array([0.299, 0.587, 0.114], np.float32)
+    lb = float(b @ np.array([0.299, 0.587, 0.114], np.float32))
+    far = fg[lum <= np.percentile(lum, 25)] if float(np.median(lum)) < lb else fg[lum >= np.percentile(lum, 75)]
+    if len(far) >= 5:
+        c = np.median(far, axis=0)
     return [int(round(v)) for v in c]
 
 
@@ -115,6 +130,141 @@ def set_block_colors_from_image(proj, page_idx: int, blocks: List[PdfTextBlock])
             c = glyph_color(img, rects)
             if c is not None:
                 b.color = c
+
+
+def _rgb(img: np.ndarray) -> np.ndarray:
+    return np.repeat(img[..., None], 3, axis=2) if img.ndim == 2 else np.ascontiguousarray(img[..., :3])
+
+
+def _bubble_px(img: np.ndarray, tr, size, b: PdfTextBlock) -> Optional[dict]:
+    from pdftranslator.utils.imgproc_utils import find_bubble
+    br = geometry.pt_rect_to_img_px(tr, size, b.orig_xyxy or b.xyxy)
+    hs = sorted(r[3] - r[1] for r in ([geometry.pt_rect_to_img_px(tr, size, ln.bbox) for ln in b.lines] or [br]))
+    lh = max(4, hs[len(hs) // 2])
+    found = find_bubble(img, br, lh)
+    if found is None and br[2] - br[0] > 4 * lh:
+        # the OCR box reaches over the outline (its "(" and "~" are the outline): its inner part
+        found = find_bubble(img, [br[0] + int(0.6 * lh), br[1], br[2] - int(0.6 * lh), br[3]], lh)
+    return found
+
+
+def mark_bubbles(proj, page_idx: int) -> int:
+    """Find the closed speech bubble around each horizontal raster text block of the page
+    (``blk.bubble``, page pt) and give the text of the page's bubbles one font size: the
+    hidden OCR layer and the raster detector estimate the same lettering a few pt apart
+    (13.3 / 11.6 / 15.9), which shows once translated. Returns the number of bubbles."""
+    page = proj.page(page_idx)
+    found = []
+    try:
+        turned = int(proj.doc.page(page_idx).rotation or 0)
+    except Exception:
+        turned = 0
+    for im in page.images if not turned else []:
+        xref, occ = int(im['xref']), int(im.get('occurrence', 0))
+        blks = [b for b in page.blocks if b.source in ('image', 'pdf_hidden') and b.image_ref
+                and b.image_ref.get('xref') == xref and b.image_ref.get('occurrence', 0) == occ
+                and b.has_text() and b.angle == 0 and b.direction == 'h']
+        tr = im['transform']
+        if not blks or angle_from_vector(tr[0], tr[1]) % 360 != 0:
+            for b in blks:
+                b.bubble = None
+            continue
+        try:
+            img = _rgb(proj.doc.extract_image(xref))
+        except Exception as e:   # cosmetic: never fail the page for it
+            LOGGER.warning(f'page {page_idx}: cannot read image {xref} for bubbles: {e}')
+            continue
+        size = (img.shape[1], img.shape[0])
+        for b in blks:
+            d = _bubble_px(img, tr, size, b)
+            if d is None:
+                b.bubble = None
+                continue
+            box = geometry.img_rect_to_pt(tr, size, d['box'])
+            k = (box[2] - box[0]) / max(1, d['box'][2] - d['box'][0])   # pt per px
+            rad = [round(v * k, 2) for v in d['radius']]
+            b.bubble = {'box': [round(v, 2) for v in box],
+                        'rects': [[round(v, 2) for v in geometry.img_rect_to_pt(tr, size, r)] for r in d['rects']],
+                        'fill': d['fill'], 'stroke': d['stroke'], 'stroke_w': round(d['stroke_w'] * k, 2),
+                        'radius': rad,
+                        # a speech bubble is rounded; a square frame may be a table cell
+                        'round': min(rad) >= 0.15 * min(box[2] - box[0], box[3] - box[1])}
+            if b.bubble['round']:
+                found.append(b)
+    found = _merge_bubble_blocks(page, found)
+    free = [b for b in found if not b.locked and b.fit_state != 'manual']
+    sizes = sorted(b.font_size for b in found if b.source == 'pdf_hidden') or sorted(b.font_size for b in found)
+    if len(found) >= 2 and sizes:
+        m = sizes[len(sizes) // 2]
+        for b in free:
+            if 0.75 * m <= b.font_size <= 1.35 * m:
+                b.font_size = m
+    return len(found)
+
+
+def _merge_bubble_blocks(page, found: List[PdfTextBlock]) -> List[PdfTextBlock]:
+    """Blocks of one bubble become one: a line the OCR layer lost was read from the pixels
+    as a block of its own ("We have no record of a" / "reservation in your name."), and
+    translated apart the halves neither read as one sentence nor fit the bubble together.
+    Only before translation (a merge would drop a translation already made).
+
+    >>> from types import SimpleNamespace
+    >>> from pdftranslator.utils.textblock import LineInfo
+    >>> bb = {'box': [0, 0, 100, 40]}
+    >>> a = PdfTextBlock([5, 5, 90, 18], source='pdf_hidden', text=['We have no record of a'],
+    ...                  lines=[LineInfo([5, 5, 90, 18])], bubble=dict(bb))
+    >>> b = PdfTextBlock([5, 20, 95, 33], source='image', text=['reservation in your name.'],
+    ...                  lines=[LineInfo([5, 20, 95, 33])], bubble=dict(bb))
+    >>> pg = SimpleNamespace(blocks=[a, b])
+    >>> [x.text for x in _merge_bubble_blocks(pg, [a, b])], len(pg.blocks), a.xyxy, a.source
+    ([['We have no record of a', 'reservation in your name.']], 1, [5.0, 5.0, 95.0, 33.0], 'pdf_hidden')
+    """
+    groups: List[List[PdfTextBlock]] = []
+    for b in found:
+        g = next((g for g in groups if all(abs(u - v) <= 2.0 for u, v in zip(g[0].bubble['box'], b.bubble['box']))), None)
+        if g is None:
+            groups.append([b])
+        else:
+            g.append(b)
+    out = []
+    for g in groups:
+        g.sort(key=lambda x: (x.y0, x.x0))
+        if len(g) < 2 or any(x.locked or x.fit_state == 'manual' or x.translation.strip() or x.keeps_original
+                             for x in g):
+            out.extend(g)
+            continue
+        head = g[0]
+        for x in g[1:]:
+            head.lines = list(head.lines) + list(x.lines)
+            head.text = list(head.text) + list(x.text)
+            head.xyxy = [min(head.xyxy[0], x.xyxy[0]), min(head.xyxy[1], x.xyxy[1]),
+                         max(head.xyxy[2], x.xyxy[2]), max(head.xyxy[3], x.xyxy[3])]
+            o, p = head.orig_xyxy or head.xyxy, x.orig_xyxy or x.xyxy
+            head.orig_xyxy = [min(o[0], p[0]), min(o[1], p[1]), max(o[2], p[2]), max(o[3], p[3])]
+            if x.source == 'pdf_hidden':
+                head.source = 'pdf_hidden'
+            page.blocks.remove(x)
+        out.append(head)
+    return out
+
+
+def bubble_outline_mask(img: np.ndarray, tr, size, blocks: List[PdfTextBlock]) -> np.ndarray:
+    """Pixels of the outlines of the bubbles around ``blocks``: never erased (a mask grown
+    to whole lines reached the outline of a bubble that hugs its text)."""
+    out = np.zeros(img.shape[:2], np.uint8)
+    for b in blocks:
+        if not b.bubble:
+            continue
+        d = _bubble_px(img, tr, size, b)
+        if d is None:
+            continue
+        inner = d['interior']
+        w = int(d['stroke_w']) + 3
+        ring = (cv2.dilate(inner, np.ones((2 * w + 1, 2 * w + 1), np.uint8)) > 0) & (inner == 0)
+        x0, y0 = d['offset']
+        sub = out[y0:y0 + ring.shape[0], x0:x0 + ring.shape[1]]
+        sub[ring[:sub.shape[0], :sub.shape[1]]] = 255
+    return out
 
 
 def grow_mask_to_lines(det_mask: np.ndarray, region: np.ndarray, line_h: float, vertical: bool = False,
@@ -150,6 +300,35 @@ def grow_mask_to_lines(det_mask: np.ndarray, region: np.ndarray, line_h: float, 
     return np.where(keep, det_mask, 0).astype(np.uint8)
 
 
+def drop_dark_blobs(mask: np.ndarray, img: np.ndarray, region: np.ndarray, max_inside: float = 0.1,
+                    dark_share: float = 0.6) -> np.ndarray:
+    """Detector pixels grown to a line can reach a solid dark shape just before it - an
+    exercise number badge ("137.3" white on navy, a few pixels from "Complete the
+    sentences"), which the detector marks whole. Such a piece (almost none of it inside the
+    lines being erased, mostly dark pixels under it) is no text of the line: dropped.
+
+    >>> img = np.full((30, 120, 3), 250, np.uint8); img[5:25, 5:35] = 30     # the badge
+    >>> img[10:20, 50:110:3] = 0                                             # the line's glyphs
+    >>> m = np.zeros((30, 120), np.uint8); m[5:25, 5:35] = 255; m[8:22, 48:112] = 255
+    >>> reg = np.zeros_like(m); reg[6:24, 45:115] = 255
+    >>> out = drop_dark_blobs(m, img, reg); int(out[15, 20]), int(out[15, 60])
+    (0, 255)
+    """
+    if img.ndim != 3 or not mask.any():
+        return mask
+    n, labels, st, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), connectivity=8)
+    gray = cv2.cvtColor(np.ascontiguousarray(img[..., :3]), cv2.COLOR_RGB2GRAY)
+    out = mask.copy()
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        sub = labels[y:y + h, x:x + w] == i
+        if (region[y:y + h, x:x + w][sub] > 0).mean() > max_inside:
+            continue
+        if (gray[y:y + h, x:x + w][sub] < 110).mean() >= dark_share:
+            out[y:y + h, x:x + w][sub] = 0
+    return out
+
+
 def highlight_mask(img: np.ndarray, rects, vertical: bool = False) -> np.ndarray:
     """Colour patches behind erased lines (a word highlighted in light blue): pixels around a
     line rect clearly more saturated than its surroundings, where the surroundings are
@@ -160,6 +339,12 @@ def highlight_mask(img: np.ndarray, rects, vertical: bool = False) -> np.ndarray
     >>> img[16:24, 33:47] = 20                                                            # the word on it
     >>> m = highlight_mask(img, [[25, 15, 80, 25]]); bool(m[13, 31]), bool(m[5, 31]), int(m[20, 70])
     (True, False, 0)
+
+    A coloured badge just before the line reaches only into the margin around it:
+
+    >>> img = np.full((40, 120, 3), 250, np.uint8); img[12:28, 5:38] = (40, 50, 120); img[16:24, 42:110] = 20
+    >>> int(highlight_mask(img, [[40, 15, 112, 25]])[20, 36])
+    0
     """
     h_, w_ = img.shape[:2]
     out = np.zeros((h_, w_), np.uint8)
@@ -189,6 +374,10 @@ def highlight_mask(img: np.ndarray, rects, vertical: bool = False) -> np.ndarray
             x, y, w, h, a = st[i]
             if a < max(6, 0.02 * lh * lh) or a < 0.3 * w * h:
                 continue  # specks, or a thin coloured stroke (not a filled patch)
+            gx0, gy0 = e[0] + x, e[1] + y
+            if (min(gx0 + w, x1) - max(gx0, x0)) * (min(gy0 + h, y1) - max(gy0, y0)) < 0.5 * w * h \
+                    or min(gx0 + w, x1) <= max(gx0, x0):
+                continue  # in the margin around the line, not under it (a number badge beside it)
             X0, Y0 = max(0, e[0] + x - pad), max(0, e[1] + y - pad)
             out[Y0:min(h_, e[1] + y + h + pad), X0:min(w_, e[0] + x + w + pad)] = 255
     return out
@@ -256,6 +445,50 @@ def match_fill_tone(out: np.ndarray, src: np.ndarray, mask: np.ndarray, max_shif
     return np.clip(np.round(res), 0, 255).astype(np.uint8)
 
 
+def flat_fill(out: np.ndarray, src: np.ndarray, mask: np.ndarray, share: float = 0.9, tol: float = 22.0,
+              near: int = 6) -> np.ndarray:
+    """Masked regions on a flat background (paper) get the background colour itself.
+
+    Learned inpainters asked to fill a label on a scanned page paint text-like ghosts
+    ("Lateral circumflex" came back as grey scribbles). Per connected mask region: when at
+    least ``share`` of the ring around it (in ``src``) is within ``tol`` of the ring's
+    median, the region becomes that median, except within ``near`` px of strong ink on the
+    ring (a leader line ending at the label): the inpainter continues that. A region on a
+    photo (ring not flat) keeps the inpainter's fill.
+
+    >>> src = np.full((30, 60, 3), 245, np.uint8); m = np.zeros((30, 60), np.uint8); m[10:20, 10:50] = 255
+    >>> out = src.copy(); out[12:18, 15:45] = 120
+    >>> int(flat_fill(out, src, m)[15, 30, 0])
+    245
+    >>> src[:, 30] = 0; [int(flat_fill(out, src, m)[15, x, 0]) for x in (20, 30)]   # a line crosses it
+    [245, 120]
+    """
+    if out.ndim != 3 or not mask.any():
+        return out
+    m = (mask > 0).astype(np.uint8)
+    n, labels = cv2.connectedComponents(m, connectivity=8)
+    res = out.copy()
+    k = np.ones((7, 7), np.uint8)
+    for i in range(1, n):
+        comp = (labels == i).astype(np.uint8)
+        ring = (cv2.dilate(comp, k) > 0) & (m == 0)
+        if ring.sum() < 12:
+            continue
+        px = src[ring][:, :3].astype(np.float32)
+        med = np.median(px, axis=0)
+        dev = np.abs(px - med).max(axis=1)
+        # mostly within tol, and next to no strong ink (a drawn line, a leader) touching it
+        if (dev <= tol).mean() < share:
+            continue
+        strong = np.zeros_like(comp)
+        ys, xs = np.nonzero(ring)
+        hit = dev > 3 * tol
+        strong[ys[hit], xs[hit]] = 1
+        keep = cv2.dilate(strong, np.ones((2 * near + 1, 2 * near + 1), np.uint8)) > 0
+        res[(comp > 0) & ~keep, :3] = np.round(med).astype(np.uint8)
+    return res
+
+
 class InpainterBase(BaseModule):
     inpaint_by_block = True
 
@@ -270,6 +503,7 @@ class InpainterBase(BaseModule):
             alpha = img[..., 3:4]
             img = np.ascontiguousarray(img[..., :3])
         mask = (mask > 127).astype(np.uint8) * 255
+        mask0 = mask.copy()
         try:
             if not self.inpaint_by_block or not rects:
                 out = match_fill_tone(self._inpaint(img, mask, rects), img, mask)
@@ -291,6 +525,7 @@ class InpainterBase(BaseModule):
             raise
         except Exception as e:
             raise ModuleRunError(f'{self.name}: {e}') from e
+        out = flat_fill(out, img, mask0)
         if alpha is not None:
             out = np.concatenate([out, alpha], axis=2)
         return out
@@ -353,12 +588,20 @@ class InpainterBase(BaseModule):
                     for x0, y0, x1, y1 in hidden_rects:
                         hreg[max(0, y0 - 2):y1 + 2, max(0, x0 - 2):x1 + 2] = 255
                     hh = sorted(hidden_hs)[len(hidden_hs) // 2]
-                    mask = np.maximum(mask, grow_mask_to_lines(det_mask, hreg, 0.5 * hh, vertical, min_inside=0.3))
+                    grown = grow_mask_to_lines(det_mask, hreg, 0.5 * hh, vertical, min_inside=0.3)
+                    mask = np.maximum(mask, drop_dark_blobs(grown, _rgb(img), hreg))
                 # + a glyph mask: raster/manual boxes without detector pixels, and every hidden
                 # line (the raster detector drops thin glyphs such as "I", "l", "1")
                 extra = text_mask_in_rects(img, [r for r in line_rects if not mask[r[1]:r[3], r[0]:r[2]].any()]
                                            + hidden_rects)
                 mask = np.maximum(mask, extra)
+                # big raster text (a tab's "131", a heading): the detector's mask covers part of
+                # the strokes and none of a drop shadow - a ghost of the digits stayed. Its
+                # glyphs too, grown with the line height
+                for r in line_rects:
+                    lh = (r[2] - r[0]) if vertical else (r[3] - r[1])
+                    if lh >= 40:
+                        mask = np.maximum(mask, text_mask_in_rects(img, [r], dilate=max(2, int(0.08 * lh))))
             else:
                 mask = text_mask_in_rects(img, line_rects + hidden_rects)
             hl = highlight_mask(img, line_rects + hidden_rects, vertical)
@@ -366,12 +609,18 @@ class InpainterBase(BaseModule):
                 mask = np.maximum(mask, cv2.dilate(hl, np.ones((3, 3), np.uint8)))
             # text that stays (kept / untranslated lines of the same image) is never erased: the
             # line growing above joins rows whose diacritics touch the next line
-            keep_rects = [geometry.pt_rect_to_img_px(tr, size, ln.bbox)
-                          for b in page.blocks if b not in blks and b.source in ('image', 'pdf_hidden') and b.image_ref
-                          and b.image_ref.get('xref') == xref and b.image_ref.get('occurrence', 0) == occ
-                          and b.has_text() for ln in (b.lines or [])]
+            kept = [b for b in page.blocks if b not in blks and b.source in ('image', 'pdf_hidden') and b.image_ref
+                    and b.image_ref.get('xref') == xref and b.image_ref.get('occurrence', 0) == occ
+                    and b.has_text()]
+            keep_rects = [geometry.pt_rect_to_img_px(tr, size, ln.bbox) for b in kept for ln in (b.lines or [])]
+            # a raster label OCR read only some lines of ("Right / heart / border" as two lines):
+            # its whole box stays, or the middle line is erased with a neighbour's row
+            keep_rects += [geometry.pt_rect_to_img_px(tr, size, b.orig_xyxy or b.xyxy)
+                           for b in kept if b.source == 'image']
             erase_rects = [geometry.pt_rect_to_img_px(tr, size, ln.bbox) for b in blks for ln in (b.lines or [])]
             mask = protect_rects(mask, keep_rects, erase_rects)
+            if any(b.bubble for b in blks):
+                mask[bubble_outline_mask(_rgb(img), tr, size, blks) > 0] = 0
             if not mask.any():
                 LOGGER.info(f'page {page_idx} xref {xref}: empty mask, skipped')
                 im.pop('inpainted', None)

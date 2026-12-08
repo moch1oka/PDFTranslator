@@ -149,6 +149,41 @@ def test_yandex_browser_request_and_error(monkeypatch):
         t.translate(['ab'])
 
 
+def test_google_keeps_line_breaks_and_escapes_html(monkeypatch):
+    """The endpoint reads HTML: a newline goes as <br> (a bare one is dropped) and comes back
+    as a newline; '<' / '&' in the text are escaped and restored."""
+    t = make('google', delay=0)
+
+    def reply(c):
+        s = c['json'][0][0][0]
+        return FakeResp([[s.replace('Cathy loves running.', 'Cathy thích chạy.').replace('<br>', '<br> ')]])
+    rec = Recorder(reply)
+    monkeypatch.setattr(t.session, 'post', rec)
+    assert t.translate(['Cathy loves running.\nA < B & C']) == ['Cathy thích chạy.\nA < B & C']
+    assert rec.calls[0]['json'][0][0][0] == 'Cathy loves running.<br>A &lt; B &amp; C'
+
+
+def test_translate_blocks_keeps_blanks_and_breaks():
+    """Fill-in blanks survive translation as even dotted leaders; OCR'd arrows are fixed."""
+    from pdftranslator.utils.textblock import LineInfo, PdfTextBlock
+    seen = []
+    t = make('copy_source')
+    orig = t._translate
+
+    def spy(src):
+        seen.extend(src)
+        return orig(src)
+    t._translate = spy
+    b = PdfTextBlock([0, 0, 400, 14], source='pdf_hidden', lines=[LineInfo([0, 0, 400, 14])],
+                     text=['4 We were tired, so we .... .. ......... the party early. (leave)'])
+    c = PdfTextBlock([0, 20, 100, 34], source='pdf_hidden', lines=[LineInfo([0, 20, 100, 34])], text=['write --1 wrote'])
+    t.keep_unchanged = False
+    t.translate_blocks([b, c])
+    # the dotted blank goes as a placeholder the translator keeps; the rest as it is
+    assert seen == ['4 We were tired, so we _____ the party early. (leave)', 'write → wrote']
+    assert b.translation == '4 We were tired, so we ................. the party early. (leave)'
+
+
 def test_only_working_translators_are_registered():
     from pdftranslator.modules import valid_module_keys
     assert sorted(valid_module_keys('translator')) == [

@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import os.path as osp
 import time
 import uuid
@@ -75,11 +76,22 @@ class MinerUClient:
         self.timeout_s = float(timeout_s)
         self.poll_interval_s = max(0.05, float(poll_interval_s))
         self.max_pages = int(max_pages_per_request or 0)
+        self.per_page_s = 240.0   # extra wait per page: a CPU server needs minutes for a scanned page
+        self._n_pages = 1         # pages of the request being waited for
         self.session = session or requests.Session()
         if not self.api_url:
             raise MinerUError('MinerU: api_url is empty.')
 
     # ---- helpers -------------------------------------------------------------------
+    def task_limit(self) -> float:
+        """How long to wait for one request: ``timeout_s`` plus ``per_page_s`` per further page
+        (a fixed 900 s gave up on 10 scanned pages that a CPU server parsed in 28 min).
+
+        >>> c = MinerUClient('http://x', timeout_s=900); c._n_pages = 10; c.task_limit()
+        3060.0
+        """
+        return self.timeout_s + self.per_page_s * max(0, self._n_pages - 1)
+
     def headers(self) -> Dict[str, str]:
         return {'Authorization': f'Bearer {self.api_key}'} if self.api_key else {}
 
@@ -88,11 +100,20 @@ class MinerUClient:
             raise MinerUError('MinerU: stopped.')
 
     def _req(self, method: str, url: str, **kw) -> requests.Response:
+        """A busy local server (CPU inference) sometimes drops a status poll; GETs are
+        retried a few times before the whole parse is given up."""
         kw.setdefault('timeout', min(self.timeout_s, 120))
-        try:
-            return self.session.request(method, url, **kw)
-        except requests.RequestException as e:
-            raise MinerUError(f'MinerU: cannot reach {url}: {e}') from e
+        waits = (2.0, 5.0, 10.0) if method.upper() == 'GET' else ()
+        for attempt in range(len(waits) + 1):
+            try:
+                return self.session.request(method, url, **kw)
+            except requests.RequestException as e:
+                # a refused connection (no server) fails at once; a dropped one is retried
+                dropped = isinstance(e, (requests.Timeout, requests.exceptions.ChunkedEncodingError)) \
+                    or 'Connection aborted' in str(e) or 'RemoteDisconnected' in str(e)
+                if attempt == len(waits) or not dropped:
+                    raise MinerUError(f'MinerU: cannot reach {url}: {e}') from e
+                time.sleep(waits[attempt])
 
     @staticmethod
     def _json(r: requests.Response, what: str) -> Dict:
@@ -109,24 +130,45 @@ class MinerUClient:
         raise NotImplementedError
 
     # ---- whole-file parse with optional chunking ----------------------------------------
-    def parse(self, pdf_path: str, stop_event=None, progress: Optional[Callable[[str], None]] = None) -> Dict:
+    def parse(self, pdf_path: str, stop_event=None, progress: Optional[Callable[[str], None]] = None,
+              chunk_dir: Optional[str] = None) -> Dict:
+        """Parse the file, ``max_pages`` pages per request. With ``chunk_dir`` every chunk's
+        result is kept there as it arrives, so a run stopped or failed halfway through a book
+        resumes after the last finished chunk."""
         doc = fitz.open(pdf_path)
         n = doc.page_count
         chunks = self._chunks(pdf_path, n)
         if len(chunks) == 1:
             doc.close()
+            self._n_pages = n
             return self._parse_file(pdf_path, open(pdf_path, 'rb').read(), stop_event)
         merged: Dict = {}
         for a, b in chunks:
             self._check_stop(stop_event)
-            if progress:
-                progress(f'MinerU pages {a + 1}-{b}')
-            sub = fitz.open()
-            sub.insert_pdf(doc, from_page=a, to_page=b - 1)
-            data = sub.tobytes(garbage=3, deflate=True)
-            sub.close()
-            name = f'{osp.splitext(osp.basename(pdf_path))[0]}_p{a + 1}-{b}.pdf'
-            merge_middle(merged, self._parse_file(name, data, stop_event), a)
+            part = osp.join(chunk_dir, f'p{a + 1}-{b}.json') if chunk_dir else None
+            mid = None
+            if part and osp.exists(part):
+                try:
+                    with open(part, 'r', encoding='utf8') as f:
+                        mid = json.load(f)
+                except ValueError:
+                    mid = None
+            if mid is None:
+                if progress:
+                    progress(f'MinerU pages {a + 1}-{b}')
+                sub = fitz.open()
+                sub.insert_pdf(doc, from_page=a, to_page=b - 1)
+                data = sub.tobytes(garbage=3, deflate=True)
+                sub.close()
+                name = f'{osp.splitext(osp.basename(pdf_path))[0]}_p{a + 1}-{b}.pdf'
+                self._n_pages = b - a
+                mid = self._parse_file(name, data, stop_event)
+                if part:
+                    os.makedirs(chunk_dir, exist_ok=True)
+                    with open(part + '.tmp', 'w', encoding='utf8') as f:
+                        json.dump(mid, f, ensure_ascii=False)
+                    os.replace(part + '.tmp', part)
+            merge_middle(merged, mid, a)
         doc.close()
         return merged
 
@@ -250,9 +292,9 @@ class V1TasksClient(MinerUClient):
             if status in ('failed', 'canceled', 'cancelled'):
                 errs = [f.get('error') for f in st.get('files') or [] if f.get('error')]
                 raise MinerUError(f'MinerU task {tid} {status}: {errs[0] if errs else st.get("error") or ""}')
-            if time.time() - t0 > self.timeout_s:
+            if time.time() - t0 > self.task_limit():
                 self._req('POST', f'{self._base()}/v1/tasks/{tid}/cancel', headers=self.headers())
-                raise MinerUError(f'MinerU task {tid}: timeout after {self.timeout_s:.0f}s')
+                raise MinerUError(f'MinerU task {tid}: timeout after {self.task_limit():.0f}s')
             time.sleep(self.poll_interval_s)
         f = (st.get('files') or [{}])[0]
         if not f.get('result_url'):
@@ -287,7 +329,7 @@ class FileParseV1Client(V1TasksClient):
             form['tier'] = self.backend
         files = {'file': (osp.basename(name_or_path), data, 'application/pdf')}
         r = self._req('POST', self._base() + '/v1/file_parse', files=files, data=form, headers=self.headers(),
-                      timeout=self.timeout_s + 60)
+                      timeout=self.task_limit() + 60)
         t0 = time.time()
         while r.status_code == 202:
             js = self._json(r, 'file_parse')
@@ -300,8 +342,8 @@ class FileParseV1Client(V1TasksClient):
             if st in ('failed', 'canceled', 'cancelled'):
                 raise MinerUError(f'MinerU file_parse {rid} {st}')
             self._check_stop(stop_event)
-            if time.time() - t0 > self.timeout_s:
-                raise MinerUError(f'MinerU file_parse {rid}: timeout after {self.timeout_s:.0f}s')
+            if time.time() - t0 > self.task_limit():
+                raise MinerUError(f'MinerU file_parse {rid}: timeout after {self.task_limit():.0f}s')
             time.sleep(self.poll_interval_s)
             r = self._req('GET', self._abs(js.get('status_url') or f'/v1/file_parse/{rid}'), headers=self.headers())
             if r.status_code == 200 and 'json' in r.headers.get('content-type', ''):
@@ -350,7 +392,7 @@ class LocalSyncClient(_LocalBase):
         self._check_stop(stop_event)
         files = {'files': (osp.basename(name_or_path), data, 'application/pdf')}
         r = self._req('POST', self._url('/file_parse'), files=files, data=self._form(), headers=self.headers(),
-                      timeout=self.timeout_s)
+                      timeout=self.task_limit())
         self._hint_404(r)
         return self.middle_from_results(self._json(r, 'file_parse'))
 
@@ -376,8 +418,8 @@ class LocalAsyncClient(_LocalBase):
                 break
             if status in _FAILED:
                 raise MinerUError(f'MinerU task {tid} failed: {st.get("error") or st.get("message") or st}')
-            if time.time() - t0 > self.timeout_s:
-                raise MinerUError(f'MinerU task {tid}: timeout after {self.timeout_s:.0f}s')
+            if time.time() - t0 > self.task_limit():
+                raise MinerUError(f'MinerU task {tid}: timeout after {self.task_limit():.0f}s')
             time.sleep(self.poll_interval_s)
         r = self._req('GET', self._url(f'/tasks/{tid}/result'), headers=self.headers(), timeout=self.timeout_s)
         if r.status_code == 404:
@@ -443,8 +485,8 @@ class CloudV4Client(MinerUClient):
                 break
             if state == 'failed':
                 raise MinerUError(f'MinerU cloud failed: {row.get("err_msg") or row}')
-            if time.time() - t0 > self.timeout_s:
-                raise MinerUError(f'MinerU cloud: timeout after {self.timeout_s:.0f}s (state {state or "?"})')
+            if time.time() - t0 > self.task_limit():
+                raise MinerUError(f'MinerU cloud: timeout after {self.task_limit():.0f}s (state {state or "?"})')
             time.sleep(self.poll_interval_s)
         r = self._req('GET', row['full_zip_url'], timeout=self.timeout_s)
         if r.status_code >= 400:

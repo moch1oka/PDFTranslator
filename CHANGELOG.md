@@ -1,5 +1,140 @@
 # Changelog
 
+## Chưa phát hành
+
+- Bỏ các luật sửa nội dung bản dịch: bản dịch là của máy dịch, phần mềm chỉ lo định dạng, vị trí và
+  hình thức. Đã gỡ: "Unit" → "Bài", giữ nguyên lựa chọn / từ gợi ý / từ
+  được luyện tiếng Anh ("is / are", "(leave)", "with might"), dòng công thức "chủ động / bị động", bỏ
+  loại từ ("Cái đầu" → "Đầu"), viết hoa chữ đầu theo bản gốc, giữ tiếng Anh cho trang đáp án / hàng
+  tiểu từ / trích dẫn tài liệu, sửa nhãn y khoa theo từ điển thuật ngữ.
+- Chữ trong ảnh mà bản dịch không vừa khung ở cỡ chữ gốc, kể cả sau khi nới box, thu giãn dòng và
+  đẩy box (phải bẻ giữa từ: tab hẹp "Unit 79" thành "Đơ / n vị"), giờ giữ nguyên ảnh gốc, có cảnh báo
+  để sửa tay (lý do giữ nguyên mới "unfit"), thay vì vẽ chữ bị bẻ vụn.
+- Lời thoại "B:" in chữ hoa nhỏ bị OCR đọc thành "s:" được sửa lại.
+- Đầu bo tròn của dải tiêu đề bị lớp OCR đọc thành "<" ("< Reported speech") được bỏ, chữ dịch nằm
+  đúng chỗ trong dải thay vì dồn sát mép trái.
+
+- Xếp chữ: nới box chỉ vừa đủ để giữ chiều cao, không kéo thành một dòng dài. Nhãn trong hình giữ dáng
+  như bản gốc (giảm giãn dòng → nới trong phạm vi hình → thêm dòng xuống chỗ trống của hình) thay vì
+  chạy ngang đè lên hình hoặc lòi ra ngoài.
+- Sửa: box từng bị nới ra ngoài hình ở lần xếp trước không còn bị coi là nằm ngoài hình khi xếp lại.
+- Lớp OCR ẩn của sách scan:
+  - đậm/nghiêng/cỡ chữ tính theo số chữ cái, không theo đoạn dài nhất (câu có hai từ đậm không còn
+    bị in đậm cả câu; chỗ trống "....." và chữ viết tay không kéo nhỏ cỡ chữ);
+  - ô tròn đầu dòng bị đọc thành "C", "C)", "0" nằm chung dòng với chữ được bỏ, ô tròn trong ảnh
+    được giữ lại;
+  - mũi tên bị đọc thành "--1", "~", "_." được đổi lại thành "→".
+- Dịch: chỗ trống điền từ ("........", "____") được giữ qua bản dịch; dòng tác giả cố ý xuống dòng
+  (câu kết thúc sớm, dòng sau là câu mới) được giữ xuống dòng; Google giữ được xuống dòng.
+- MinerU: lỗi rớt kết nối khi server đang bận được thử lại thay vì bỏ cả lượt phân tích.
+- MinerU chạy được cả sách: thời gian chờ tính theo số trang (900 s cố định bỏ cuộc với 10 trang scan
+  trên CPU); sách được gửi từng phần 20 trang, mỗi phần xong được lưu cache nên chạy lại sẽ tiếp tục.
+- Bài tập / danh sách trong sách scan:
+  - hai cột câu đánh số trên cùng hàng ("1 ... 7 ...") được tách thành hai cột;
+  - hàng từ cách xa nhau ("buy   catch   cost") thành từng ô dịch riêng, giữ vị trí;
+  - dòng tiếp nối MinerU bỏ sót ("........ £100.") được gộp về câu phía trên;
+  - hai mẩu của cùng một dòng (OCR tách đôi) được nối lại trước khi chia cột;
+  - ô bảng liệt kê mỗi dòng một từ ("I / she / they") được dịch theo từng dòng;
+  - cỡ chữ OCR lệch vài pt so với thân bài được đồng bộ; dòng chỉ có "....." không kéo nhỏ cỡ chữ.
+- Dịch: chỗ trống "....." co giãn theo chỗ còn trống thay vì đẩy cả trang; nếu Google tự điền vào
+  chỗ trống thì dịch lại câu đó với ký hiệu khác; số thứ tự giữ dạng gốc ("4" không thành "4.");
+  rác OCR của chữ viết tay ("cLUL ~ou") bị bỏ.
+- Xếp chữ: nhãn OCR thấp hơn khung chữ thật không còn bị coi là tràn (nhãn "Unit" không bị bẻ đôi đè
+  lên số); nới ngang tìm độ rộng theo chữ trước rồi mới xét vật cản; khi đẩy box, cả hàng (các ô
+  cùng dòng) đi cùng nhau; box giữ nguyên bản gốc (không dịch) không bị đẩy.
+- Dòng chỉ đậm một nửa ("go → **went**") vẽ thường; cần hơn 70% chữ đậm mới vẽ đậm.
+- Ô bảng liệt kê mỗi dòng một từ ("saw / went") được dịch cả cột một lượt rồi tách lại (không còn
+  "saw" → "cái cưa"); nhãn của cùng một hình đồng bộ cỡ chữ
+  và đậm/nghiêng; trên trang tiếng Việt, từ đơn viết thường ("amydala") và thuật ngữ mà chính trang
+  đó dùng nguyên dạng ("Sarcoidosis") không bị dịch.
+- Nhãn trong ảnh (X-quang, siêu âm):
+  - Windows OCR đọc ảnh hai lượt (gốc và ảnh xám phóng to hơn), mỗi dòng giữ bản đọc sạch hơn;
+  - sửa vị trí nhãn lệch khi Windows OCR tự nắn nghiêng ảnh (nhãn "Head" bị vẽ cao hơn 15 px và chữ
+    gốc không bị xoá);
+  - nhãn OCR đọc ra chữ vô nghĩa ("P4t lower", "pui•nonaty") được giữ nguyên chữ gốc thay vì vẽ đè
+    bản dịch vô nghĩa (lý do giữ nguyên mới: "OCR đọc nhãn ra chữ vô nghĩa").
+- Nhãn hình trong sách scan: đọc lại bằng Windows OCR chỉ nhận bản đọc đủ dòng, đủ chữ (không còn
+  mất "circum-" / "artery"); nhãn được tách theo khoảng cách dòng khi OCR viết hoa nhầm đầu dòng.
+- Bảng không kẻ ô: các ô cùng hàng cách xa nhau ("Sarcoidosis      Lymphoma") không bị gộp.
+- Murphy: ô vuông đầu dòng ví dụ bị OCR thành "=", ":J" (khung cao trùm lên dòng trên) được bỏ, không
+  còn làm box ví dụ chồng lên dòng tiêu đề; chữ viết tay (đáp án mẫu) OCR thành rác "9~?..~?" thành
+  chỗ trống "........".
+- Tiêu đề trên nền màu: hai dòng sát nhau được tách đúng; cỡ chữ ước theo chiều cao chữ thường nên
+  tiêu đề không còn bị phóng to (tiêu đề phụ lục từng thành chữ 79 pt tràn cả trang).
+- Bản dịch lẫn ký tự hệ chữ khác ("nguyên형") được dịch lại, vẫn lẫn thì bỏ ký tự đó.
+- Xoá chữ trong ảnh: vùng xoá được tô bằng màu nền xung quanh khi nền phẳng (không còn vệt mờ/bóng
+  chữ trên nền trắng của sách scan); màu chữ lấy theo phần nét đậm nhất của chữ gốc.
+- Nhãn giữ nguyên chữ gốc trong ảnh được giữ cả khung, không chỉ những dòng OCR đọc được ("Right /
+  heart / border" từng mất chữ "heart" khi nhãn bên cạnh được xoá).
+- Xếp chữ nhãn: chọn ảnh nhỏ nhất chứa nhãn làm khung (trang scan có thêm ảnh phủ cả trang của ghi chú
+  viết tay từng cho nhãn nới ngang ra cả trang); không nới rộng hơn mức cần; hai nhãn có box OCR chồng
+  nhau một chút được cắt ở giữa để chữ dịch không dính vào nhau.
+- Nhãn hình sách scan: nhãn bị OCR tách đôi ("Medial circorn" / "Ilex femoral artery") được ghép lại
+  khi dòng trên kết thúc bằng mẩu từ không có trong sách; nhãn còn mẩu vô nghĩa ("arc um") được giữ
+  nguyên chữ gốc.
+- Box trùng: box ctd phủ lên dòng MinerU đã đọc được bỏ; bảng có ô cách xa trên cùng hàng được cắt ô;
+  đậm/nghiêng của nhãn cùng hình theo đa số.
+- Murphy: chữ viết tay (đáp án mẫu) và mẩu rác dính số/ký hiệu ("H9.0", "QA.r", "c&") thành chỗ
+  trống; đoạn chỉ có chữ viết tay và dấu chấm được giữ nguyên.
+- Sách scan (Murphy):
+  - khung hội thoại liệt kê mỗi dòng một câu được tách thành từng câu, mỗi câu đúng dòng của nó
+    (Google từng gộp hai câu làm lệch cả khung); cột câu canh lề phải được nhận ra là canh phải;
+  - ô số bài ("30.4", "93.2") bị lớp OCR đọc thành rác ("~-.,", "ililliiii•", "G") không còn bị gộp
+    vào tiêu đề, ô số giữ nguyên; số trong ô vuông đọc thành chữ to ("W", "CD") được bỏ;
+  - dấu "/" bị đọc thành "I" ("(looking I for I you)", "afraid I frightened I scared OF") được sửa
+    lại; "~Additional" thành "→ Additional"; "Units 47-48, SO" thành "50";
+  - khung lý thuyết: dòng từ khoá ("afraid / frightened OF ...") và dòng ví dụ thụt vào được tách
+    riêng thay vì gộp thành một đoạn;
+  - câu trả lời ở cuối dòng sau chỗ trống ("Yes, but ...... for ages.") không bị cắt thành hai ô;
+  - thêm luật dọn rác chữ viết tay ("hwyen)b", "!':Yl(.g.nt.", "t.h", "CQ-.f"); dòng hỏng quá nửa
+    giữ nguyên chữ gốc;
+  - khối chỉ có 1-3 chữ in hoa ("RV", "CD") không dịch;
+  - dòng thoại lớp OCR bỏ sót ("reservation in your name.") được đọc bằng ảnh thay vì giữ tiếng Anh.
+- Khung thoại (speech bubble) trong ảnh:
+  - nhận ra khung kín quanh chữ (viền, màu nền, độ dày viền, bo góc); chữ dịch được xuống dòng bên
+    trong khung, không chạy đè qua viền;
+  - bản dịch dài hơn khung ở cỡ chữ gốc thì vẽ một khung lớn hơn cùng kiểu (nền, viền, bo góc) phủ lên
+    khung cũ, đuôi khung giữ nguyên - không bao giờ thu nhỏ chữ;
+  - viền khung không bị xoá khi xoá chữ sát viền;
+  - hai mẩu của cùng một khung (một dòng do lớp OCR đọc, một dòng đọc bằng ảnh) được gộp thành một câu;
+    chữ trong các khung của một trang cùng một cỡ;
+  - viền khung bị OCR đọc thành "(" ... ">" / "~" được bỏ (không còn bị coi là rác thành "........").
+- Murphy (tiếp):
+  - ô vuông trước câu ví dụ bị OCR thành "U", "L", "CJ", "()" không còn lẫn vào câu ("UI don't want"
+    từng thành "Giao diện người dùng...");
+  - "1/he/she/it" thành "I/he/she/it";
+  - danh sách động từ có mũi tên mà lớp OCR làm mất mũi tên ở vài dòng ("see saw" → "bập bênh")
+    được thêm lại mũi tên theo các dòng bên cạnh;
+  - bảng kẻ ô: dòng OCR vắt qua đường kẻ giữa hai ô ("was I/he/she/it?") được cắt theo đường kẻ;
+  - dấu "<" của tab tiêu đề ("< Reported speech") không còn lẫn vào bản dịch;
+  - mũi tên chân trang đọc thành "-+" ("Unit 66A -+") thành "→", mã "66A" không bị coi là rác;
+  - dòng bài tập phần lớn là chữ viết tay ("You ask: .. .H.~Y.e HO.(A") lấy cỡ chữ của trang thay vì
+    cỡ của nét viết tay (từng ra chữ 7.7 pt giữa trang 13.5 pt);
+  - đề bài không đẩy được phần bên dưới (hàng từ gợi ý giữ nguyên) thì dãn lên khoảng trống phía
+    trên thay vì đè lên hàng từ;
+  - hàng từ gợi ý ("fix  help  leave  meet") được dàn lại cách đều khi từ dịch dài hơn từ gốc
+    ("sửa chữa"), không còn xuống dòng đè lên câu 1;
+  - mục bài tập dài hơn chỗ trống trước dòng chấm ("1 Một chiếc mũ dành cho phụ nữ") chạy tiếp lên
+    đầu dòng chấm như chữ viết trên dòng kẻ, thay vì xuống dòng đè lên mục dưới; mẩu chấm cuối
+    khối (" ..") không còn kéo dài bản dịch;
+  - mục đánh số có dòng sau thụt vào (thụt treo) không còn bị coi là căn giữa;
+  - ô số bài tập ("137.3" chữ trắng nền xanh) sát đầu dòng đề không còn bị xóa cùng dòng;
+  - tab "Unit" OCR ra toàn ký hiệu rác giữ nguyên ảnh gốc; "use-'s or-'" tách đúng thành
+    "-'s", "-'"; mũi tên chân trang "_." thành "→";
+  - dấu "/" giữa hai dạng để chọn bị OCR thành "I" ("doesn't I don't", "Does I Do", "it is I they
+    are") được đọc lại thành "/";
+  - mục bài tập kết thúc bằng dòng chấm không còn bị coi là ô căn phải ("6 Ten pounds aren't
+    enough. ......" từng bị đẩy sang phải);
+  - "(do)ing", "(s)he", "friend(s)" không còn bị coi là chữ viết tay; "Whafs" thành "What's";
+  - dòng lượt lời "You ask: ... / She says: ...", "A: / B:" giữ xuống dòng riêng;
+  - bóng thoại có khung OCR lấn qua viền ("(How long ... stay?~") vẫn được nhận ra, viền không
+    còn bị xóa.
+- Nhãn hình có gạch nối ở cuối dòng ("Coracoid process- / scapula") nối thành
+  "process-scapula" thay vì "processscapula" (từng bị coi là chữ OCR hỏng và giữ tiếng Anh).
+- Trang scan: các mẩu chữ đọc bằng ảnh (khung thoại, ô số, biển hiệu) không còn bị ép chung một cỡ chữ
+  như nhãn của cùng một hình (cả trang là một ảnh); biển hiệu chữ in hoa vẽ trong tranh ("IMMIGRATION")
+  được giữ nguyên.
+
 ## 0.1.0 (2026-12-08)
 
 Bản đầu tiên.

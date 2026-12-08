@@ -17,6 +17,8 @@ ALIGN_LABELS = {'left': 'Trái', 'center': 'Giữa', 'right': 'Phải', 'justify
 KEEP_REASONS = {
     'auto': 'Tự động: chữ đã ở ngôn ngữ đích, không có gì để dịch, hoặc ô bảng ngắn',
     'same': 'Tự động: bản dịch giống hệt bản gốc (tên riêng, mã số)',
+    'unreadable': 'Tự động: OCR đọc nhãn ra chữ vô nghĩa, giữ chữ gốc (sửa chữ gốc rồi bỏ tick để dịch)',
+    'unfit': 'Tự động: bản dịch không vừa khung trong ảnh ở cỡ chữ gốc (phải bẻ giữa từ), giữ chữ gốc - sửa bản dịch ngắn lại rồi bỏ tick',
     'user': 'Bạn đã chọn giữ nguyên',
     'never': 'Bạn đã chọn luôn dịch box này (bỏ tick tự động)',
 }

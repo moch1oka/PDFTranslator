@@ -566,7 +566,7 @@ def magic_wand_preview_overlay(
 
     Example:
         >>> overlay, x, y = magic_wand_preview_overlay(np.array([[0, 255], [0, 0]], dtype=np.uint8))
-        >>> x, y, overlay[0, 0, 0], overlay[0, 0, 3]
+        >>> x, y, int(overlay[0, 0, 0]), int(overlay[0, 0, 3])
         (1, 0, 150, 96)
     """
     if mask is None or mask.size == 0 or int(mask.max()) == 0:
@@ -577,3 +577,132 @@ def magic_wand_preview_overlay(
     overlay = np.zeros((crop.shape[0], crop.shape[1], 4), dtype=np.uint8)
     overlay[crop > 0] = color_rgba
     return overlay, x1, y1
+
+
+def find_bubble(img: np.ndarray, rect: Sequence[int], line_h: float,
+                max_ratio: float = 14.0) -> Optional[dict]:
+    """The closed speech bubble (or framed box) around the text at ``rect`` (px), else None.
+
+    Light pixels around the text are flood-filled; when that region stays inside a window
+    a few lines around the text (an outline encloses it) and is not much bigger than the
+    text, it is a bubble. Returns a dict: `interior` (uint8 mask of the bubble, text holes
+    filled) of the window starting at `offset` (x, y); `rects`, rectangles (image px) a
+    little inside the outline around the text, from the text's own rows to the bubble's full
+    height (each as wide as all its rows allow); `box` (the interior's bounds), `fill`,
+    `stroke` (RGB), `stroke_w` and corner `radius` (x, y) in px.
+
+    >>> im = np.full((120, 200, 3), 255, np.uint8)
+    >>> _ = cv2.ellipse(im, (100, 60), (80, 40), 0, 0, 360, (0, 0, 0), 2)
+    >>> _ = cv2.putText(im, 'Hi there', (60, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
+    >>> d = find_bubble(im, [60, 50, 160, 70], 16); rs = d['rects']
+    >>> rs[0], rs[-1]
+    ([27, 50, 174, 70], [52, 26, 149, 95])
+    >>> d['box'], d['fill'], d['stroke'], d['stroke_w'], d['radius'][0] > 30
+    ([23, 23, 178, 98], [255, 255, 255], [0, 0, 0], 3, True)
+    >>> im2 = np.full((120, 200, 3), 255, np.uint8)
+    >>> _ = cv2.putText(im2, 'Hi there', (60, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
+    >>> find_bubble(im2, [60, 50, 160, 70], 16) is None
+    True
+    """
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = [int(v) for v in rect]
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None
+    pad = int(max(3 * line_h, 0.5 * (x1 - x0)))
+    wx0, wy0 = max(0, x0 - pad), max(0, y0 - int(3 * line_h))
+    wx1, wy1 = min(W, x1 + pad), min(H, y1 + int(3 * line_h))
+    crop = img[wy0:wy1, wx0:wx1]
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY) if crop.ndim == 3 else crop
+    inner = gray[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0]
+    bg = float(np.percentile(inner, 90))
+    if bg < 150:   # dark background: not a balloon
+        return None
+    ink = (gray < bg - max(40.0, 0.35 * bg)).astype(np.uint8)
+    # bridge 1-px gaps of a thin outline
+    ink = cv2.dilate(ink, np.ones((3, 3), np.uint8))
+    free = (1 - ink).astype(np.uint8)
+    n, lab = cv2.connectedComponents(free, connectivity=4)
+    sub = lab[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0]
+    ids, cnt = np.unique(sub[sub > 0], return_counts=True)
+    if not len(ids):
+        return None
+    main = ids[cnt >= 0.25 * cnt.max()]
+    region = np.isin(lab, main)
+    if region[0, :].any() or region[-1, :].any() or region[:, 0].any() or region[:, -1].any():
+        return None   # open background: reaches the window border
+    ys, xs = np.nonzero(region)
+    bx0, by0, bx1, by1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    if (bx1 - bx0) * (by1 - by0) > max_ratio * (x1 - x0) * (y1 - y0):
+        return None
+    filled = _fill_mask_holes(region.astype(np.uint8) * 255)
+    # letters close to the outline join it once dilated and stay out of the interior as
+    # notches: close them (else the usable width stops at "I walk" by the right edge)
+    kc = max(3, int(0.6 * line_h)) | 1
+    filled = _fill_mask_holes(cv2.morphologyEx(filled, cv2.MORPH_CLOSE,
+                                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc))))
+    # usable rectangles: from the text's own rows, grown a step up / down at a time; each is
+    # as wide as every row of it allows around the text's middle (rounded corners, ellipses)
+    m = max(1, int(round(0.12 * line_h)))
+    safe = cv2.erode(filled, np.ones((2 * m + 1, 2 * m + 1), np.uint8)) > 0
+    cy, cx = (y0 + y1) // 2 - wy0, (x0 + x1) // 2 - wx0
+    if not (0 <= cy < safe.shape[0] and 0 <= cx < safe.shape[1]) or not safe[cy, cx]:
+        return None
+    col = safe[:, cx]
+    lo = hi = cy
+    while lo > 0 and col[lo - 1]:
+        lo -= 1
+    while hi < len(col) - 1 and col[hi + 1]:
+        hi += 1
+    left_wall = np.where(safe[:, :cx + 1], -1, np.arange(cx + 1)[None, :]).max(axis=1) + 1
+    right_wall = np.where(safe[:, cx:], safe.shape[1], np.arange(cx, safe.shape[1])[None, :]).min(axis=1)
+    ty0, ty1 = max(lo, y0 - wy0), min(hi + 1, y1 - wy0)
+    step = max(1, int(round(0.25 * line_h)))
+    rects, a, b = [], ty0, ty1
+    while True:
+        # the width of the band's inner rows: a text box touching the top of a rounded
+        # bubble would otherwise be as narrow as the corners at its first row
+        t_ = min(int(0.5 * line_h), (b - a) // 4)
+        L, R = int(left_wall[a + t_:b - t_].max()), int(right_wall[a + t_:b - t_].min())
+        if R - L >= 0.5 * (x1 - x0):
+            rects.append([L + wx0, a + wy0, R + wx0, b + wy0])
+        if a <= lo and b >= hi + 1:
+            break
+        a, b = max(lo, a - step), min(hi + 1, b + step)
+    if not rects:
+        return None
+    # look of the outline: colour / thickness where the middle row crosses it (left side),
+    # corner radius from where the interior first reaches its leftmost column
+    raw = gray < bg - max(40.0, 0.35 * bg)
+    row = raw[cy, :max(0, int(np.nonzero(region[cy])[0].min()) + 1)] if region[cy].any() else raw[cy, :0]
+    k = len(row) - 1
+    while k >= 0 and not row[k]:
+        k -= 1
+    k1 = k
+    while k >= 0 and row[k]:
+        k -= 1
+    stroke_w = max(1, k1 - k)
+    stroke = [int(v) for v in np.median(crop[cy, k + 1:k1 + 1].reshape(-1, crop.shape[2] if crop.ndim == 3 else 1),
+                                         axis=0)] if k1 > k else [0, 0, 0]
+    fill_px = crop[filled > 0] if crop.ndim == 3 else crop[filled > 0][:, None]
+    light = fill_px[(gray[filled > 0] >= bg - 30)]
+    fill = [int(v) for v in np.median(light if len(light) else fill_px, axis=0)]
+    # the body without its tail: an opening with a disc about a line high removes the thin
+    # tail, not the rounded ends
+    k = max(3, int(0.8 * line_h)) | 1
+    opened = cv2.morphologyEx(filled, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    nb, blab = cv2.connectedComponents((opened > 0).astype(np.uint8), connectivity=4)
+    core = (blab == blab[cy, cx]) if opened[cy, cx] else (filled > 0)
+    ys2, xs2 = np.nonzero(core)
+    body = [int(xs2.min()), int(ys2.min()), int(xs2.max()) + 1, int(ys2.max()) + 1]
+    # corner radius: how far down the body's left side / along its top the corner reaches
+    on = core[body[1]:body[3], body[0]:body[2]]
+    rows = np.nonzero(on.any(axis=1))[0]
+    rx = ry = 0
+    if len(rows):
+        xl = np.argmax(on[rows], axis=1)        # leftmost interior pixel of each row
+        side = int(xl.min())
+        ry = int(rows[np.argmax(xl <= side + 1)] - rows[0])
+        rx = int(xl[0] - side)
+    return {'interior': filled, 'offset': [wx0, wy0], 'rects': rects,
+            'box': [body[0] + wx0, body[1] + wy0, body[2] + wx0, body[3] + wy0], 'fill': fill[:3],
+            'stroke': stroke[:3], 'stroke_w': int(stroke_w), 'radius': [max(0, min(rx, ry))] * 2}

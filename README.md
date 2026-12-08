@@ -155,8 +155,11 @@ Add-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
   bản dịch trùng chữ gốc (tên riêng, mã). Trong giao diện có ô "Keep original" để bật/tắt từng box; box
   giữ nguyên hiện màu xám.
 - **Phát hiện lại** giữ box cũ và bỏ box trùng (`dedup_iou`, `dedup_contain`).
-- **Xếp chữ** theo thứ tự: tự xuống dòng → nới box vào chỗ trống → nới rộng → giảm giãn dòng → đẩy box
-  phía dưới → hoàn tác cẩn thận. **Không bao giờ giảm cỡ chữ.**
+- **Xếp chữ** theo thứ tự: tự xuống dòng → nới box vào chỗ trống → nới rộng (chỉ vừa đủ để giữ chiều cao
+  box, không kéo thành một dòng dài) → giảm giãn dòng → đẩy box phía dưới → hoàn tác cẩn thận.
+  **Không bao giờ giảm cỡ chữ.** Nhãn nằm trong hình được ưu tiên giữ dáng như bản gốc: giảm giãn dòng
+  trước, rồi nới vừa đủ nhưng không ra ngoài hình, rồi thêm dòng xuống chỗ trống của hình; chỉ khi
+  không được mới dùng các bước chung.
 - Font: font của box → `pdf.default_font_path` → thư mục `fonts/` → Times New Roman của hệ thống →
   Liberation Serif / Tinos (Linux).
 - QC `basic` đánh dấu: box chưa dịch, font thiếu glyph, và box ảnh mà OCR không đọc được (`unread`).
