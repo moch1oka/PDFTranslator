@@ -1,228 +1,231 @@
 # PDF Translator
 
 Dịch PDF (mặc định Anh → Việt) theo cách của [BallonsTranslator](https://github.com/dmMaze/BallonsTranslator):
-phát hiện chữ → OCR → xoá chữ gốc (inpaint) → dịch → xếp chữ vào box → vẽ lại bằng Times New Roman.
+phát hiện chữ → OCR → xoá chữ gốc (inpaint) → dịch → xếp chữ vào box → vẽ lại lên PDF.
 Mọi thứ lưu trong một file JSON cạnh PDF, sửa tay được trong giao diện rồi xuất lại bất cứ lúc nào.
 
-Chạy trên Windows (đã test kỹ) và Linux (chưa test). Python 3.12. Phiên bản 0.1.0, xem
+Windows (đã test kỹ), Linux (chưa test). Python 3.12. Phiên bản 0.1.0, thay đổi xem
 [CHANGELOG.md](CHANGELOG.md).
 
 ![So sánh các inpainter](docs/inpaint_compare.png)
 
 ## Cài đặt
 
-Windows, giống BallonsTranslator: chạy `scripts\install.bat`, xong thì mở bằng `launch_win.bat`.
-Python được cài vào môi trường riêng trong thư mục chương trình, không đụng tới Python của máy.
+Windows: chạy `scripts\install.bat`, xong thì mở bằng `launch_win.bat`. Python cài vào thư mục chương
+trình, không đụng tới Python của máy.
 
 | Cách | Lệnh | Môi trường |
 |---|---|---|
-| A (mặc định) | `scripts\install.bat` | Python 3.12 portable (bản embeddable của python.org) + pip + uv trong `python\`; máy không cần có Python |
-| B | `scripts\install.bat -Method venv` | `.venv\` tạo từ Python 3.10+ đã cài trên máy |
+| A (mặc định) | `scripts\install.bat` | Python 3.12 portable + pip + uv trong `python\`; máy không cần có Python |
+| B | `scripts\install.bat -Method venv` | `.venv\` tạo từ Python 3.10+ có sẵn trên máy |
 
-PyTorch được chọn theo máy: có GPU NVIDIA (`nvidia-smi`) thì bản CUDA (cu128 cho card compute ≥ 7.5,
-cu118 cho card cũ hơn), không có thì bản CPU. Ép bản khác: `-Torch cpu|cu118|cu128`, bỏ qua: `-Torch none`.
-Cài mới từ đầu (tải chương trình về `.\PDFTranslator`): chạy riêng file `install.ps1` ở thư mục bất kỳ,
-có git thì clone (cập nhật bằng git), không thì tải zip.
+- PyTorch chọn theo máy: GPU NVIDIA thì bản CUDA (cu128, card cũ cu118), không thì CPU. Ép bản khác:
+  `-Torch cpu|cu118|cu128`, bỏ qua: `-Torch none`.
+- Cài mới từ web: tải riêng `scripts/install.ps1` rồi chạy
+  `powershell -ExecutionPolicy Bypass -File install.ps1`; chương trình được tải về `.\PDFTranslator`
+  (có git thì clone, không thì tải zip).
+- Thư viện của từng module (torch, onnxruntime, manga-ocr, …) không cần cài trước: chọn module mà thiếu
+  gói thì app tự `pip install` (Settings > General). Model tự tải về `data/models` lần đầu dùng.
 
 Cài tay:
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m pdftranslator.utils.package_installer torch      # torch hợp với máy
+.venv\Scripts\python -m pdftranslator.utils.package_installer torch
 ```
 
-Thư viện riêng của từng module (torch, manga-ocr, deepl, onnxruntime, …) không cần cài trước: khi chọn
-module mà thiếu gói, chương trình tự `pip install` (Settings > General > "Install missing libraries
-automatically"; tắt thì báo lệnh pip để tự chạy). Model tự tải về `data/models` lần đầu dùng (kiểm tra
-sha256, mirror Hugging Face đặt được trong Settings). MinerU (khuyên dùng, xem bên dưới) cài trong venv
-riêng.
+Cập nhật: Settings > General > Updates (bản git: `git pull` an toàn; bản zip: tải release mới, bản cũ
+sao lưu vào `data/last_version`). `config/`, `data/`, `fonts/` không bị đụng tới.
 
-### Cập nhật
+## Dùng nhanh
 
-Settings > General > Updates: nguồn cập nhật là một fork GitHub (`owner/repo`) và nhánh. Bản cài bằng
-git: `git fetch` rồi `merge --ff-only` (thay đổi chưa commit được `stash` trước). Bản zip: lấy release
-mới nhất, sao lưu bản cũ vào `data/last_version`, không đụng `config/`, `data/`, `fonts/`, môi trường
-Python. requirements.txt đổi thì cài lại gói. Bật "Check for updates at startup" để được báo ở thanh dưới.
+1. `launch_win.bat` (hoặc `python launch.py file.pdf`), mở PDF bằng Ctrl+O.
+2. Chọn module ở **thanh dưới cùng**: Text detector, OCR, Inpaint, Translator, Quality checker. Nút
+   bánh răng cạnh mỗi module để chỉnh tham số; ngôn ngữ nguồn/đích ở menu của Translator.
+3. **F5** (Run pipeline): chọn trang, bật/tắt từng bước, rồi **Run**. **Continue** bỏ qua bước trang
+   đã xong.
+4. Bấm vào box để sửa chữ gốc / bản dịch ở bảng bên phải (Ctrl+Enter để áp dụng), hoặc dùng các nút
+   **OCR box**, **Translate box**, **Refit**. Ctrl+T xem bản đã dịch.
+5. **Ctrl+R** xuất PDF đã dịch.
 
-## Cấu trúc thư mục
+Chuột phải một trang ở danh sách trang: chạy pipeline chỉ trang đó, hoặc bỏ trang (không dịch, không có
+trong PDF xuất ra; khôi phục được).
 
-| Thư mục | Nội dung |
+### Sách scan
+
+- PDF scan thường có sẵn **lớp OCR ẩn** (chữ chọn được nhưng hay sai dấu). Detector `pdftextlayer` lấy box
+  từ lớp đó (nguồn `pdf_hidden`). Để đọc lại bằng OCR tốt hơn: chọn một module OCR (mặc định là
+  `none_ocr`, không đọc gì) rồi trong hộp Run tick **OCR > "OCR boxes that already have text"**. Box mà
+  OCR không đọc ra gì giữ chữ cũ.
+- Scan không có lớp chữ: dùng detector `mineru` (hoặc `ctd`, `opencv_text`) rồi OCR.
+- Một box đọc sai: chọn box, bấm **OCR box** (thanh dưới báo "text updated" / "same text as before").
+  Có thể đổi sang OCR khác chỉ để đọc lại box đó.
+
+### Phím tắt
+
+| Phím | Việc |
 |---|---|
-| `pdftranslator/` | Mã nguồn: `pdf/` (đọc/ghi PDF), `modules/` (detector, OCR, inpainter, translator, QC), `textfit/` (xếp chữ), `ui/`, `utils/` |
-| `tests/` | Test pytest; `gen_test_pdfs.py` tạo PDF mẫu, `run_e2e.py` chạy cả pipeline |
-| `tools/` | Script chạy MinerU, DeepLX, thử translator |
-| `resources/` | Icon, theme của giao diện |
-| `docs/` | Thiết kế (`02_pdf_changes.md`) và hình minh hoạ |
-| `config/`, `data/`, `fonts/`, `logs/` | Tạo khi chạy: cấu hình, model, font thêm, log (không đưa lên git) |
+| Ctrl+O / Ctrl+S / Ctrl+R | Mở PDF / lưu JSON / xuất PDF đã dịch |
+| F5 | Run pipeline |
+| Ctrl+T / Ctrl+B | Xem bản đã dịch / hiện viền box |
+| PgUp / PgDown | Trang trước / sau |
+| Ctrl+1 / Ctrl+0 | Vừa chiều rộng / vừa trang |
+| Ctrl+Z / Ctrl+Y, Delete, Ctrl+A | Hoàn tác / làm lại, xoá box, chọn mọi box |
+| Ctrl+Enter | Áp dụng chữ đã sửa ở bảng bên phải |
 
-## Chạy
+### Không giao diện
 
-Giao diện:
-
-```powershell
-python launch.py file.pdf
-```
-
-Không giao diện (dùng module và tuỳ chọn đã lưu trong `config/config.json`):
+Dùng module và tuỳ chọn đã lưu trong `config/config.json`:
 
 ```powershell
 python launch.py --headless --exec_pdfs a.pdf b.pdf [--continue] [--no-render] [--qc]
 ```
 
-- `--continue`: bỏ qua bước đã xong (chạy tiếp sau khi dừng giữa chừng).
-- `--no-render`: chỉ cập nhật JSON, không xuất PDF.
-- `--qc`: chạy kiểm tra chất lượng sau pipeline.
+`--continue` bỏ qua bước đã xong, `--no-render` chỉ cập nhật JSON, `--qc` chạy kiểm tra chất lượng.
 
 ### File tạo ra
 
 | File | Nội dung |
 |---|---|
-| `<tên>.pdftrans.json` | Toàn bộ box: vị trí, nguồn, chữ gốc, bản dịch, font, căn lề, trạng thái fit |
-| `<tên>.pdftrans/` | Ảnh đã inpaint, mask, cache MinerU, bản sao lưu JSON (giữ 10 bản) |
-| `<tên>.vi.pdf` | PDF đã dịch (đuôi đổi ở `render.output_suffix`) |
+| `<tên>.pdftrans.json` | Toàn bộ box: vị trí, nguồn, chữ gốc, bản dịch, font, trạng thái xếp chữ |
+| `<tên>.pdftrans/backup/` | Bản sao lưu JSON (giữ 10 bản, khôi phục ở File > Restore JSON backup) |
+| `<tên>.vi.pdf` | PDF đã dịch (đuôi đổi ở Settings) |
+| `.pdftrans_cache/` (thư mục chương trình) | Ảnh trang, ảnh đã inpaint, mask, cache MinerU; đổi chỗ và xem dung lượng ở Settings > General |
 
-## MinerU (phân tích bố cục)
+## Các module
 
-Detector `mineru` gọi MinerU 4.x qua API (local hoặc cloud) để biết đoạn văn, bảng, hình, rồi lấy chữ
-từ lớp text của PDF. Kết quả cache theo sha256 của PDF nên chạy lại không tốn thời gian.
+| Bước | Module |
+|---|---|
+| Phát hiện chữ | `pdftextlayer` (mặc định), `mineru`, `ctd`, `windows_ocr_text`, `opencv_text` |
+| OCR | xem bảng dưới; mặc định `none_ocr` |
+| Xoá chữ | `opencv-tela` (mặc định), `fill_bg`, `aot`, `lama_mpe`, `lama_large_512px`, `llm_inpaint` |
+| Dịch | `google` (mặc định), `deeplx_api`, `papago`, `yandex_foswly`, `m2m100`, `llm`, `baidu`, `caiyun`, `deepl`, `yandex`, `sakura`, `sugoi`, `eztrans`, `copy_source` |
+| Kiểm tra | `basic`, `llm_checker` |
+
+Box luôn có nguồn: `pdf_text` (chữ thật của PDF, không cần OCR), `pdf_hidden` (lớp OCR ẩn của scan),
+`image` (chữ trong ảnh). OCR đọc từng dòng riêng, không bao giờ gộp dòng.
+
+### Chọn OCR
+
+| Module | Chạy ở | Hợp với | Ghi chú |
+|---|---|---|---|
+| `google_lens` | Mạng (Google) | Mọi ngôn ngữ, **tốt nhất cho tiếng Việt** | Nhiều dòng một lúc (`threads`, mặc định 16): 181 dòng trong ~10 s |
+| `bing_ocr` | Mạng (Microsoft) | Mọi ngôn ngữ | Gần bằng Lens, chậm hơn ~2 lần |
+| `google_screen_ai_ocr` | Máy (CPU) | Việt, Anh, Nhật, Trung, Hàn | **Tốt nhất khi offline**; tự tải ~120 MB từ Chrome lần đầu |
+| `oneocr` | Máy (CPU) | Việt, Anh, Nhật, Trung, Hàn | OCR của Snipping Tool Windows 11, xem dưới |
+| `windows_ocr` | Máy | Ngôn ngữ đã cài gói OCR | Rất nhanh, **không có tiếng Việt** (Microsoft không có bộ nhận dạng) |
+| `easyocr` | Máy (PyTorch) | 80+ ngôn ngữ | Hay nhầm dấu câu |
+| `rapidocr` | Máy (ONNX) | Trung, Nhật, Hàn, Anh | PaddleOCR v6/v5, model `auto` theo ngôn ngữ; **thiếu nhiều chữ Việt có dấu** ("Những" thành "Nhng") |
+| `ppv6_onnx` | Máy (ONNX) | Trung, Nhật, Anh | PaddleOCR v6, cùng hạn chế tiếng Việt; tiếng Hàn kém |
+| `manga_ocr`, `meikiocr`, `mit48px`, `mit48px_ctc`, `hayai_ocr_v2_7_supernova`, `PaddleOCRVLManga` | Máy | Tiếng Nhật (manga, game, sách in) | Từ BallonsTranslator / owocr |
+| `google_vision`, `stariver_ocr`, `llm_ocr` | Mạng | | Cần API key / tài khoản / provider LLM |
+
+Đo trên 5 trang scan, đếm khối chữ giống hệt Lens:
+
+| | `bing_ocr` | `google_screen_ai_ocr` | `oneocr` | `easyocr` | `rapidocr` | lớp OCR cũ |
+|---|---|---|---|---|---|---|
+| Giải phẫu (tiếng Việt, 53 khối) | 36 | 33 | 28 | 20 | 5 | 17 |
+| Murphy (tiếng Anh, 158 khối) | 135 | 145 | 143 | 74 | 112 | 107 |
+
+**`oneocr`** cần 3 file của Snipping Tool: `oneocr.dll`, `oneocr.onemodel`, `onnxruntime.dll`. App tự lấy
+từ Snipping Tool đã cài; không thì chép 3 file vào `data/models/oneocr` (lấy từ thư mục `SnippingTool`
+trong gói `Microsoft.ScreenSketch_*.msixbundle`).
+
+**`windows_ocr`** với ngôn ngữ khác tiếng Việt: thiếu gói thì chạy PowerShell quyền Admin, ví dụ
+`Add-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"`.
+
+### Translator
+
+| Key | Cần gì | Ghi chú |
+|---|---|---|
+| `google` | Không | Endpoint web của Google Translate |
+| `deeplx_api` | Không | App tự chạy [DLX](https://github.com/OwO-Network/DLX) đi kèm ở 127.0.0.1:1188 và tắt khi thoát; dịch nhiều có thể bị DeepL chặn tạm (429) |
+| `papago`, `yandex_foswly` | Không | Endpoint web không chính thức, có thể bị chặn |
+| `m2m100` | Không | Offline, model 5 GB tự tải về `data/models`, CPU int8 (~1,5 GB RAM) |
+| `llm` | Provider LLM | Glossary, ngữ cảnh các trang trước, gửi ảnh trang, giới hạn request/phút |
+| `baidu`, `caiyun`, `deepl`, `yandex` | API key | API chính thức |
+| `sakura` | Server Sakura LLM (llama.cpp) | Nhật → Trung |
+| `sugoi` | Model Sugoi trong `data/models/sugoi_translator` | Nhật → Anh, offline |
+| `eztrans` | Phần mềm ezTrans XP | Nhật ↔ Hàn, offline |
+| `copy_source` | Không | Chép chữ gốc, để test |
+
+Thử nhanh một translator với cài đặt đã lưu: `python -X utf8 tools/check_translator.py deeplx_api`.
+
+### LLM
+
+Module LLM (`llm_ocr`, `llm`, `llm_inpaint`) chọn **Provider**: OpenAI, Gemini, OpenRouter,
+DeepSeek, LM Studio, Ollama, Codex (đăng nhập tài khoản ChatGPT) hoặc Custom (tự nhập `api_url`,
+`model`, `api_key`). Key và danh sách model đặt một lần ở Settings > LLM providers; ở thanh dưới và hộp Run,
+menu module có mục LLM → provider → model.
+
+### MinerU (phân tích bố cục)
+
+Detector `mineru` gọi MinerU 4.x (local hoặc cloud) để biết đoạn văn, bảng, hình, rồi lấy chữ từ lớp text
+của PDF; kết quả cache theo sha256 của PDF. Cài trong venv riêng:
 
 ```powershell
 python -m venv .venv_mineru
 .venv_mineru\Scripts\pip install mineru
-.\tools\start_mineru.ps1            # server http://127.0.0.1:8000, chạy CPU (-Venv <đường dẫn> nếu venv ở chỗ khác)
+.\tools\start_mineru.ps1            # server http://127.0.0.1:8000, CPU (-Venv <đường dẫn> nếu venv ở chỗ khác)
 ```
 
-- PDF có lớp chữ thật: 1–2 giây/trang. Sách scan: khoảng 2,5 phút/trang trên CPU.
-- `-Vulkan` nhanh hơn trên trang nhỏ nhưng **crash ("device lost") trên RX 5500M** với trang sách scan
-  thật. Chỉ dùng sau khi đã thử trên GPU của bạn.
-- MinerU lỗi hoặc không chạy thì detector tự lùi về lớp text của PDF + detector ảnh, kèm cảnh báo.
-- `raster_detector` = `auto`: trang có lớp chữ thật dùng Windows OCR để đọc nhãn trong hình
-  (đọc nguyên cụm, không cắt chữ), trang scan dùng `ctd`.
+- PDF có lớp chữ thật: 1–2 giây/trang; sách scan: ~2,5 phút/trang trên CPU.
+- `-Vulkan` nhanh hơn nhưng có GPU bị crash ("device lost") với trang scan; thử trước khi dùng.
+- MinerU lỗi hoặc không chạy thì tự lùi về lớp text của PDF + detector ảnh, kèm cảnh báo.
+- Chữ trong hình (`raster_detector` = `auto`): trang có chữ thật dùng Windows OCR (trừ nguồn tiếng Việt),
+  trang scan dùng `ctd`.
 
-## Các module
+## Dữ liệu gửi ra ngoài
 
-| Bước | Module | Ghi chú |
-|---|---|---|
-| Phát hiện chữ | `pdftextlayer` (mặc định), `mineru`, `ctd`, `windows_ocr_text`, `opencv_text` | Box luôn có nguồn: `pdf_text` (chữ thật), `pdf_hidden` (lớp OCR ẩn), `image` (chữ trong ảnh) |
-| OCR | `windows_ocr`, `llm_ocr`, `none_ocr`, và từ BallonsTranslator: `mit48px`, `mit48px_ctc`, `manga_ocr`, `ppv6_onnx` (PaddleOCR ONNX), `PaddleOCRVLManga`, `hayai_ocr_v2_7_supernova`, `google_vision`, `google_lens`, `google_screen_ai_ocr`, `stariver_ocr`; `bing_ocr` (từ ocr-sub-cloud); `oneocr` (Snipping Tool Windows 11), `rapidocr`, `easyocr`, `meikiocr` (từ owocr / LunaTranslator; `oneocr` cần 3 file của Snipping Tool trong `data/models/oneocr` hoặc Snipping Tool đã cài) | Mỗi dòng OCR giữ riêng, không bao giờ gộp dòng. `google_lens`/`bing_ocr` gửi ảnh từng dòng lên Google/Microsoft, nhiều dòng một lúc (`threads`). Tiếng Việt: `google_lens`, `bing_ocr`, `oneocr`, `easyocr` (PaddleOCR thiếu nhiều chữ Việt có dấu) |
-| Xoá chữ | `opencv-tela` (mặc định), `fill_bg`, `aot`, `lama_mpe`, `lama_large_512px`, `llm_inpaint` | `llm_inpaint`: model sinh ảnh (OpenAI `images/edits`, Gemini/OpenRouter qua chat, Codex) |
-| Dịch | `google` (mặc định), `deeplx_api`, `papago`, `yandex_foswly`, `m2m100`, `llm`, `copy_source`, `baidu`, `caiyun`, `deepl`, `yandex`, `sakura`, `sugoi`, `eztrans` | Chuyển từ BallonsTranslator, xem bảng dưới |
-| Kiểm tra | `basic`, `llm_checker` | Sửa qua bộ vá an toàn, không ghi đè bừa |
+Phát hiện chữ, inpaint (trừ `llm_inpaint`) và các OCR "Máy" ở trên chạy hoàn toàn trên máy. Gửi ra ngoài:
 
-Module LLM (`llm_ocr`, `llm`, `llm_inpaint`) có ô **Provider**: Custom (tự nhập `api_url`, `model`,
-`api_key`), OpenAI, Gemini, OpenRouter, DeepSeek, LM Studio, Ollama, Codex. Key, URL và danh sách model
-của từng provider đặt một lần ở Settings > LLM providers; Codex đăng nhập bằng tài khoản ChatGPT (hoặc
-lấy đăng nhập của Codex CLI). Ở thanh dưới và hộp Run, nút chọn module có mục "LLM" → provider → model,
-và Language → Source/Target cho translator.
-
-### Settings
-
-General (giao diện sáng/tối, mở lại project cuối, DPI raster — 0 = DPI gốc của ảnh trong PDF, đuôi file,
-số bản sao lưu, thư mục cache + dung lượng + xoá cache, giải phóng VRAM, cập nhật, mirror PyPI/Hugging
-Face, tự cài thư viện, cài PyTorch) → LLM providers → Text detection / OCR / Inpaint / Translator (cài
-đặt chung của bước ở trên, rồi module và tham số) → Typesetting (font, giãn dòng, lề trang, bước giãn
-dòng) → Quality check. Đổi thư mục cache thì cache cũ được chuyển sang và PDF đang mở được mở lại.
-
-Chuột phải một trang ở danh sách trang: chạy pipeline chỉ trang đó, hoặc bỏ trang (không dịch, không có
-trong PDF xuất ra; khôi phục được; hỏi xác nhận, có ô "không hỏi lại").
-
-### Translator
-
-Chuyển từ BallonsTranslator. Khác biệt chung:
-gọi API bằng `requests` (không cần `openai`, `httpx`), lỗi thì báo lỗi rõ ràng chứ không trả chuỗi rỗng
-hay `[ERROR]`, ngôn ngữ dùng đúng tên trong danh sách ngôn ngữ của app.
-
-| Key | Cần gì | Ngôn ngữ | Ghi chú |
-|---|---|---|---|
-| `google` | Không | 25 | Endpoint web của Google Translate, tự thử lại khi gặp 429/5xx |
-| `deeplx_api` | Không (app tự bật DeepLX đi kèm) | 19 | Gửi cả mảng, ≤1400 ký tự/request; server cũ không nhận mảng thì tự chuyển về từng đoạn |
-| `papago` | Không | 17 | Endpoint web không chính thức, có thể bị chặn |
-| `yandex_foswly` | Không | 25 | Endpoint của Yandex.Browser |
-| `m2m100` | Không (model đã tải) | 25 | Offline, CPU chạy int8 (~1.5 GB RAM) |
-| `llm` | Server/API kiểu OpenAI (`api_url`, `model`, có thể cần `api_key`) | 25 | Glossary, history các trang trước, gửi ảnh trang (vision), json_schema, giới hạn request/phút |
-| `copy_source` | Không | — | Chép chữ gốc, để test |
-| `baidu` | appId + key | | API Baidu Fanyi |
-| `caiyun` | token | | API Caiyun (Trung/Anh/Nhật) |
-| `deepl` | auth key | | Gói `deepl` (tự cài) |
-| `yandex` | API key | | Yandex Translate v1.5 |
-| `sakura` | Server Sakura LLM (llama.cpp) | Nhật → Trung | Bản 0.9 / 1.0 / GalTransl, glossary, thử lại khi lệch dòng |
-| `sugoi` | Model Sugoi trong `data/models/sugoi_translator` | Nhật → Anh | ctranslate2 + sentencepiece |
-| `eztrans` | Phần mềm ezTrans XP (32-bit) | Nhật → Hàn | Qua `msl-loadlib` |
-
-Trong `yandex_foswly` đã bỏ MSEdge (Microsoft tắt endpoint lấy token, lỗi 404) và YandexCloud (không key
-thì lỗi 419, có key là API trả phí).
-
-Thử một translator với cài đặt đã lưu (`config/config.json`; key nếu có không in ra):
-
-```powershell
-python -X utf8 tools/check_translator.py deeplx_api
-```
-
-### Cài đặt từng translator
-
-- **`deeplx_api`**: chọn là dùng. URL mặc định `http://127.0.0.1:1188/translate`; nếu chưa có server ở
-  đó, app tự chạy DeepLX đi kèm (ẩn, chỉ nghe ở 127.0.0.1) và tắt nó khi thoát app. Tắt ô "Start the
-  bundled DeepLX if needed" nếu dùng server riêng; `tools/start_deeplx.ps1` để chạy tay. File chạy là bản
-  chính thức v1.3.2 của [DLX](https://github.com/OwO-Network/DLX) (tên cũ DeepLX), đã kiểm sha256.
-  Không cần key nhưng giới hạn 1500 ký tự/request và có thể bị DeepL chặn tạm (429) nếu dịch nhiều.
-- **`m2m100`**: không cần làm gì, model (5 GB, đã kiểm sha256) ở `data/models/m2m100-1.2B-ctranslate2`.
-  Lần đầu nạp model mất ~15 giây. Cần các gói `ctranslate2`, `sentencepiece`, `transformers` (đã cài).
-
-LLM chưa chuyển: tóm tắt trang/bộ nhớ nén, đánh dấu prompt cache. Số token của history được ước lượng theo độ dài chữ (BT dùng tiktoken).
-
-### Google dùng vào việc gì
-
-Chỉ khi chọn translator `google` (mặc định vì không cần key): gọi endpoint web của Google Translate.
-Chữ của từng box được gửi lên Google. OCR, phát hiện chữ và inpaint đều chạy trên máy.
-
-### Windows OCR và tiếng Việt
-
-Windows OCR **không có bộ nhận dạng tiếng Việt** (cũng không có Thái, Do Thái, Hindi). Lệnh
-`Add-WindowsCapability -Name "Language.OCR~~~vi-VN~0.0.1.0"` báo thành công nhưng không cài gì. Khi
-nguồn là tiếng Việt, `raster_detector=auto` của MinerU dùng thẳng `ctd`. Cần đọc chữ Việt trong ảnh thì
-dùng `llm_ocr`.
-
-Ngôn ngữ khác: `language_tag=auto` theo ngôn ngữ nguồn. Nếu thiếu gói, chạy PowerShell quyền Admin:
-
-```powershell
-Add-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
-```
+- **Ảnh từng dòng chữ**: OCR `google_lens`, `bing_ocr`, `google_vision`, `stariver_ocr`, `llm_ocr`.
+- **Chữ của từng box**: translator `google`, `papago`, `yandex_foswly`, `deeplx_api` (qua DLX tới DeepL),
+  `baidu`, `caiyun`, `deepl`, `yandex`, `llm` (trừ khi dùng LM Studio / Ollama trên máy).
+- **Ảnh trang**: `llm_inpaint`, `llm` khi bật gửi ảnh, MinerU cloud.
 
 ## Cách app xử lý
 
-- **Giữ nguyên bản gốc** (`keep_original`): box không cần dịch thì không xoá, không dịch, không vẽ lại.
-  Đó là box chỉ có số, ký hiệu, gạch đầu dòng; chữ đã là tiếng đích; trang phần lớn đã là tiếng đích; hoặc
-  bản dịch trùng chữ gốc (tên riêng, mã). Trong giao diện có ô "Keep original" để bật/tắt từng box; box
-  giữ nguyên hiện màu xám.
+- **Giữ nguyên bản gốc**: box không cần dịch thì không xoá, không dịch, không vẽ lại: chỉ có số, ký hiệu,
+  gạch đầu dòng; đã là tiếng đích; hoặc bản dịch trùng chữ gốc (tên riêng, mã). Ô "Keep original" bật/tắt
+  từng box; box giữ nguyên hiện màu xám.
 - **Phát hiện lại** giữ box cũ và bỏ box trùng (`dedup_iou`, `dedup_contain`).
-- **Xếp chữ** theo thứ tự: tự xuống dòng → nới box vào chỗ trống → nới rộng (chỉ vừa đủ để giữ chiều cao
-  box, không kéo thành một dòng dài) → giảm giãn dòng → đẩy box phía dưới → hoàn tác cẩn thận.
-  **Không bao giờ giảm cỡ chữ.** Nhãn nằm trong hình được ưu tiên giữ dáng như bản gốc: giảm giãn dòng
-  trước, rồi nới vừa đủ nhưng không ra ngoài hình, rồi thêm dòng xuống chỗ trống của hình; chỉ khi
-  không được mới dùng các bước chung.
-- Font: font của box → `pdf.default_font_path` → thư mục `fonts/` → Times New Roman của hệ thống →
-  Liberation Serif / Tinos (Linux).
-- QC `basic` đánh dấu: box chưa dịch, font thiếu glyph, và box ảnh mà OCR không đọc được (`unread`).
-  Box tràn hoặc phải đẩy được bước xếp chữ ghi cảnh báo riêng.
+- **Xếp chữ**: tự xuống dòng → nới box vào chỗ trống → nới rộng vừa đủ → giảm giãn dòng → đẩy box phía
+  dưới → hoàn tác cẩn thận. **Không bao giờ giảm cỡ chữ.** Nhãn trong hình giữ dáng như bản gốc, không
+  tràn ra ngoài hình.
+- **Font**: font của box → font mặc định (Settings > Typesetting) → thư mục `fonts/` → Times New Roman của
+  hệ thống → Liberation Serif / Tinos (Linux).
+- **QC `basic`** đánh dấu box chưa dịch, font thiếu glyph, box ảnh OCR không đọc được.
 
-## Test
+## Phát triển
+
+| Thư mục | Nội dung |
+|---|---|
+| `pdftranslator/` | `pdf/` (đọc/ghi PDF), `modules/` (detector, OCR, inpainter, translator, QC), `textfit/` (xếp chữ), `ui/`, `utils/` |
+| `tests/` | pytest; `gen_test_pdfs.py` tạo PDF mẫu, `run_e2e.py` chạy cả pipeline |
+| `tools/` | Chạy MinerU, DeepLX, thử translator |
+| `scripts/` | Cài đặt |
+| `docs/` | Thiết kế (`02_pdf_changes.md`), hình minh hoạ |
 
 ```powershell
 python -m pytest tests -q
+python -m pytest -q --doctest-modules --ignore=pdftranslator/ui pdftranslator   # 5 doctest của registry.py (chép từ BT) lỗi sẵn
 python -X utf8 tests/run_e2e.py --translator copy_source --ocr none_ocr
 ```
 
 ## Hạn chế đã biết
 
 - Chưa chạy trọn một cuốn sách; chưa test trên Linux.
-- Translator đã chạy thật: `google`, `papago`, `yandex_foswly`, `deeplx_api` (DLX local), `m2m100`.
-  `llm` mới test bằng request giả lập (chưa có server LLM).
-- MinerU trên GPU (Vulkan) crash với RX 5500M, phải chạy CPU.
-- Windows OCR không đọc tiếng Việt (xem trên).
+- Đã chạy thật: translator `google`, `papago`, `yandex_foswly`, `deeplx_api`, `m2m100`; mọi OCR trừ
+  `google_vision`, `stariver_ocr`, `llm_ocr` (cần key). `llm`, `sakura`, `sugoi`, `eztrans` mới test phần
+  báo lỗi (chưa có server / model / phần mềm).
+- `google_lens`, `bing_ocr`, `papago`, `yandex_foswly` dùng endpoint không chính thức, có thể đổi hoặc bị
+  chặn bất cứ lúc nào.
 
 ## Giấy phép
 
 GPL-3.0 (xem [LICENSE](LICENSE)), như BallonsTranslator: nhiều phần được chuyển hoặc chép từ
-BallonsTranslator (hệ module, inpainter, detector `ctd`, translator, glossary). Model tải về và DeepLX
-(DLX) theo giấy phép riêng của chúng.
+BallonsTranslator (hệ module, inpainter, detector `ctd`, translator, glossary). OneOCR binding theo
+[AuroraWright/oneocr](https://github.com/AuroraWright/oneocr) (MIT). Model tải về, file của Snipping
+Tool và DLX theo giấy phép riêng của chúng.
