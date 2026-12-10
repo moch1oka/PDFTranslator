@@ -1,0 +1,230 @@
+"""Install missing Python packages of a module (BT ``utils/package_installer.py`` +
+``torch_install_helper.py``, slim).
+
+- ``missing_requirements``: requirement strings whose distribution is absent or whose
+  installed version does not satisfy the specifier;
+- ``torch_profile``: which torch wheel index fits this machine: NVIDIA GPU with compute
+  capability >= 7.5 -> CUDA 12.8 build, older NVIDIA -> CUDA 11.8, no NVIDIA -> CPU build
+  (detected with ``nvidia-smi``, never by importing torch);
+- ``pip_install``: ``python -m pip install`` into the running interpreter (the program's own
+  environment created by scripts/install.ps1, never the system Python unless the program is
+  run from it), with the PyPI mirror from Settings > General;
+- ``ensure_requirements``: called before a module loads its model; installs what is missing
+  when Settings > General > "Install missing libraries automatically" is on, else raises a
+  ``ModuleRunError`` with the pip command to run.
+
+>>> missing_requirements(['pip', 'no-such-dist-xyz>=1'])
+['no-such-dist-xyz>=1']
+>>> requirement_name('transformers>=4.57.6,<6'), requirement_name('httpx[socks,brotli]')
+('transformers', 'httpx')
+>>> _parse_gpus('NVIDIA GeForce RTX 4090, 8.9\\nOld GPU, N/A\\n')
+[('NVIDIA GeForce RTX 4090', 8.9), ('Old GPU', None)]
+>>> select_torch_profile([('RTX 2080', 7.5)])['name'], select_torch_profile([('GTX 1080', 6.1)])['name']
+('cu128', 'cu118')
+>>> select_torch_profile([])['name']
+'cpu'
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+from .logger import logger as LOGGER
+
+TORCH_FAMILY = ('torch', 'torchvision', 'torchaudio')
+CUDA_CUTOFF = 7.5
+TORCH_PROFILES = {
+    'cu128': {'name': 'cu128', 'index_url': 'https://download.pytorch.org/whl/cu128',
+              'requirements': ['torch==2.10.0', 'torchvision==0.25.0']},
+    'cu118': {'name': 'cu118', 'index_url': 'https://download.pytorch.org/whl/cu118',
+              'requirements': ['torch==2.7.1', 'torchvision==0.22.1']},
+    'cpu': {'name': 'cpu', 'index_url': 'https://download.pytorch.org/whl/cpu',
+            'requirements': ['torch==2.10.0', 'torchvision==0.25.0']},
+}
+
+
+def requirement_name(req: str) -> str:
+    return re.split(r'[\[<>=!~;\s]', req.strip(), 1)[0]
+
+
+def _norm(name: str) -> str:
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+
+def missing_requirements(reqs: Sequence[str]) -> List[str]:
+    from importlib import metadata
+    out = []
+    for req in reqs or []:
+        name = requirement_name(req)
+        try:
+            ver = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            try:
+                ver = metadata.version(_norm(name))
+            except metadata.PackageNotFoundError:
+                out.append(req)
+                continue
+        spec = req.strip()[len(name):].split(';', 1)[0]
+        spec = re.sub(r'^\[[^\]]*\]', '', spec).strip()
+        if spec:
+            try:
+                from packaging.specifiers import SpecifierSet
+                if not SpecifierSet(spec).contains(ver, prereleases=True):
+                    out.append(req)
+            except Exception:
+                pass
+    return out
+
+
+# ---- torch ------------------------------------------------------------------------------
+def _find_nvidia_smi() -> Optional[str]:
+    p = shutil.which('nvidia-smi')
+    if p:
+        return p
+    if sys.platform == 'win32':
+        for c in (osj(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'nvidia-smi.exe'),
+                  osj(os.environ.get('ProgramFiles', r'C:\Program Files'), 'NVIDIA Corporation', 'NVSMI',
+                      'nvidia-smi.exe')):
+            if os.path.isfile(c):
+                return c
+    return None
+
+
+def osj(*a) -> str:
+    return os.path.join(*a)
+
+
+def _parse_gpus(out: str) -> List[Tuple[str, Optional[float]]]:
+    gpus = []
+    for line in out.splitlines():
+        name, _, cap = line.strip().partition(',')
+        if not name.strip():
+            continue
+        try:
+            c = float(cap.strip())
+        except ValueError:
+            c = None
+        gpus.append((name.strip(), c))
+    return gpus
+
+
+def detect_nvidia_gpus() -> List[Tuple[str, Optional[float]]]:
+    smi = _find_nvidia_smi()
+    if not smi:
+        return []
+    for q in ('name,compute_cap', 'name'):
+        try:
+            r = subprocess.run([smi, f'--query-gpu={q}', '--format=csv,noheader,nounits'], capture_output=True,
+                               text=True, timeout=10,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except Exception:
+            return []
+        if r.returncode == 0 and r.stdout.strip():
+            return _parse_gpus(r.stdout)
+    return []
+
+
+def select_torch_profile(gpus: Sequence[Tuple[str, Optional[float]]]) -> Dict:
+    if not gpus:
+        return TORCH_PROFILES['cpu']
+    if any(c is None or c < CUDA_CUTOFF for _, c in gpus):
+        return TORCH_PROFILES['cu118']
+    return TORCH_PROFILES['cu128']
+
+
+def torch_profile() -> Dict:
+    return select_torch_profile(detect_nvidia_gpus())
+
+
+# ---- pip --------------------------------------------------------------------------------
+def _pypi_mirror() -> str:
+    try:
+        from .config import pcfg
+        return (pcfg.update.pypi_mirror or '').strip()
+    except Exception:
+        return ''
+
+
+def pip_install(reqs: Sequence[str], log: Optional[Callable[[str], None]] = None, upgrade: bool = False) -> None:
+    """Install ``reqs``; torch-family requirements go to the wheel index of ``torch_profile``."""
+    log = log or LOGGER.info
+    reqs = list(reqs)
+    torch_reqs = [r for r in reqs if _norm(requirement_name(r)) in TORCH_FAMILY]
+    other = [r for r in reqs if r not in torch_reqs]
+    batches = []
+    if torch_reqs:
+        prof = torch_profile()
+        log(f'torch build: {prof["name"]} ({prof["index_url"]})')
+        pinned = {requirement_name(r): r for r in prof['requirements']}
+        tr = [pinned.get(requirement_name(r), requirement_name(r)) for r in torch_reqs]
+        batches.append((tr, ['--index-url', prof['index_url']]))
+    if other:
+        mirror = _pypi_mirror()
+        batches.append((other, ['--index-url', mirror] if mirror else []))
+    for pkgs, extra in batches:
+        cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check'] + (['-U'] if upgrade else []) \
+            + extra + pkgs
+        log('$ ' + ' '.join(cmd))
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8',
+                             errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        for line in p.stdout:
+            line = line.rstrip()
+            if line:
+                log(line)
+        if p.wait() != 0:
+            raise RuntimeError(f'pip install failed for: {" ".join(pkgs)}')
+    import importlib
+    importlib.invalidate_caches()
+
+
+def pip_command(reqs: Sequence[str]) -> str:
+    return 'python -m pip install ' + ' '.join(f'"{r}"' if re.search(r'[<>\[\s]', r) else r for r in reqs)
+
+
+def ensure_requirements(module_name: str, reqs: Sequence[str]) -> None:
+    miss = missing_requirements(reqs)
+    if not miss:
+        return
+    try:
+        from .config import pcfg
+        auto = bool(pcfg.update.auto_install)
+    except Exception:
+        auto = False
+    from pdftranslator.modules.exceptions import ModuleRunError
+    if not auto:
+        raise ModuleRunError(f'{module_name} needs: {", ".join(miss)}. Install: {pip_command(miss)} '
+                             '(or turn on Settings > General > Install missing libraries automatically).')
+    LOGGER.info(f'{module_name}: installing {", ".join(miss)} ...')
+    try:
+        pip_install(miss)
+    except Exception as e:
+        raise ModuleRunError(f'{module_name}: could not install {", ".join(miss)} ({e}). '
+                             f'Run: {pip_command(miss)}') from e
+
+
+def main(argv=None) -> int:
+    """``python -m pdftranslator.utils.package_installer torch [auto|cpu|cu118|cu128]`` (used by
+    scripts/install.ps1) or ``... detect`` (prints the build that fits)."""
+    import argparse
+    ap = argparse.ArgumentParser(prog='package_installer')
+    ap.add_argument('what', choices=['torch', 'detect'])
+    ap.add_argument('build', nargs='?', default='auto', choices=['auto', 'cpu', 'cu118', 'cu128'])
+    a = ap.parse_args(argv)
+    gpus = detect_nvidia_gpus()
+    prof = select_torch_profile(gpus) if a.build == 'auto' else TORCH_PROFILES[a.build]
+    print('GPUs:', ', '.join(f'{n} (compute {c})' for n, c in gpus) or 'no NVIDIA GPU')
+    print('torch build:', prof['name'], prof['index_url'])
+    if a.what == 'detect':
+        return 0
+    cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url', prof['index_url']] \
+        + prof['requirements']
+    print('$', ' '.join(cmd), flush=True)
+    return subprocess.call(cmd)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

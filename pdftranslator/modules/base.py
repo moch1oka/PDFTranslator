@@ -159,9 +159,29 @@ class BaseModule:
             gc.collect()
         return deleted
 
+    # model files listed in ``download_file_list`` are fetched before ``_load_model`` (modules
+    # that pick one entry by device keep this False and call ``ensure_files`` themselves)
+    download_on_load: bool = False
+
+    def prepare(self) -> None:
+        """Install missing ``dependencies`` (Settings > General > auto install) and download
+        model files, as BT does when a module is first used."""
+        deps = list(type(self).dependencies or [])
+        if deps:
+            from pdftranslator.utils.package_installer import ensure_requirements
+            ensure_requirements(self.name, deps)
+        if self.download_on_load and self.download_file_list:
+            from pdftranslator.utils.model_download import ModelDownloadError, ensure_files
+            from .exceptions import ModuleRunError
+            try:
+                ensure_files(self.download_file_list)
+            except ModelDownloadError as e:
+                raise ModuleRunError(f'{self.name}: {e}') from e
+
     def load_model(self):
         aquire_model_loading_lock()
         try:
+            self.prepare()
             self._load_model()
         finally:
             release_model_loading_lock()

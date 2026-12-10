@@ -5,7 +5,9 @@ history of earlier requests of the run within a token budget, page image (vision
 response format json_object / json_schema, penalties, retries with a pause, max requests per
 minute, delay between requests, proxy, and context-length recovery (drop the oldest history
 first, without using a retry).
-Not ported: LLM profiles and Codex sign-in (the settings live in this module), page
+Providers (OpenAI, Gemini, OpenRouter, DeepSeek, LM Studio, Ollama, Codex with the ChatGPT sign-in)
+come from Settings > LLM providers; Custom keeps the URL / key of this module.
+Not ported: page
 summaries / compacted memory and explicit prompt-cache markers; token counts are estimated
 from the text size (BT uses tiktoken).
 """
@@ -15,7 +17,8 @@ import threading
 import time
 from typing import Deque, List, Optional, Tuple
 
-from pdftranslator.modules.llm_chat import LLMClient, LLMError, image_part
+from pdftranslator.modules.codex import CodexError
+from pdftranslator.modules.llm_chat import LLMError, image_part, make_client
 
 from .base import LOGGER, BaseTranslator, ProviderError, register_translator
 from .glossary import load_glossary
@@ -75,10 +78,15 @@ _LANG_NAMES = {
 @register_translator('llm')
 class TransLLM(BaseTranslator):
     max_chars_per_request = 3000
+    markup_format = 'markdown'
     params = {
-        'api_url': {'type': 'editor', 'value': 'https://api.openai.com/v1', 'display_name': 'API URL (OpenAI-compatible)'},
-        'api_key': {'type': 'secret', 'value': '', 'display_name': 'API key'},
-        'model': {'type': 'editor', 'value': '', 'display_name': 'Model'},
+        'provider': {'type': 'selector', 'value': 'Custom', 'display_name': 'Provider',
+                     'options': ['Custom', 'OpenAI', 'Gemini', 'OpenRouter', 'DeepSeek', 'LM Studio', 'Ollama', 'Codex'],
+                     'description': 'Custom: the API URL / key below. Other providers use the key set once in '
+                                    'Settings > LLM providers (Codex: ChatGPT sign-in).'},
+        'model': {'type': 'editor', 'value': '', 'display_name': 'Model (empty = provider default)'},
+        'api_url': {'type': 'editor', 'value': 'https://api.openai.com/v1', 'display_name': 'API URL (Custom)'},
+        'api_key': {'type': 'secret', 'value': '', 'display_name': 'API key (Custom)'},
         'temperature': 0.2,
         'max tokens': {'value': 0, 'display_name': 'Max output tokens (0: provider default)'},
         'frequency penalty': {'value': 0.0, 'display_name': 'Frequency penalty'},
@@ -123,19 +131,20 @@ class TransLLM(BaseTranslator):
     def _str(self, key: str) -> str:
         return str(self.get_param_value(key) or '').strip()
 
-    def _client(self) -> LLMClient:
+    def _client(self):
         t = self.get_param_value('temperature')
         try:
             temperature = None if t in ('', None) else float(t)
         except (TypeError, ValueError):
             temperature = 0.2
         # retries are counted here (API and parse failures share one budget, as in BT)
-        return LLMClient(self._str('api_url'), self._str('api_key'), self._str('model'),
-                         timeout=self._num('timeout', 180), max_retries=1, temperature=temperature,
-                         proxy=self._str('proxy'))
+        return make_client(self._str('provider'), self._str('model'), self._str('api_url'), self._str('api_key'),
+                           timeout=self._num('timeout', 180), max_retries=1, temperature=temperature,
+                           proxy=self._str('proxy'))
 
     def _array_response(self) -> bool:
-        return bool(re.match(r'(?i)(openai/)?gpt-\d', self._str('model')))  # BT: GPT models get arrays
+        # BT: GPT models and Codex get arrays
+        return self._str('provider') == 'Codex' or bool(re.match(r'(?i)(openai/)?gpt-\d', self._str('model')))
 
     # -- context ------------------------------------------------------------------------------
     def _history_window(self) -> List[HistoryPage]:
@@ -191,9 +200,9 @@ class TransLLM(BaseTranslator):
         return {'type': 'json_object'}
 
     def _translate(self, src_list: List[str]) -> List[str]:
-        if not self._str('model'):
-            raise ProviderError('LLM: model is empty (set it in the translator settings).')
         client = self._client()
+        if not client.model:
+            raise ProviderError('LLM: model is empty (set it in the translator settings).')
         array = self._array_response()
         src_name = _LANG_NAMES.get(self.lang_source, self.lang_source)
         tgt_name = _LANG_NAMES.get(self.lang_target, self.lang_target)
@@ -226,8 +235,8 @@ class TransLLM(BaseTranslator):
                 self._remember(src_list, res)
                 self.wait_delay()
                 return res
-            except LLMError as e:
-                if 'auth failed' in str(e) or str(e) == 'stopped':
+            except (LLMError, CodexError) as e:
+                if 'auth failed' in str(e) or str(e) == 'stopped' or 'Sign in' in str(e) or 'usage limit' in str(e):
                     raise ProviderError(str(e)) from e
                 if history and is_context_length_error(e):
                     history = history[1:]  # drop the oldest page; does not use a retry (BT)

@@ -16,7 +16,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 import pymupdf as fitz
 
-from pdftranslator.pdf.document import unrotated_pixmap, unrotated_rect
+from pdftranslator.pdf.document import image_infos, unrotated_pixmap, unrotated_rect
 from pdftranslator.pdf.rotation import angle_from_vector, point_from_frame, to_frame
 from pdftranslator.textfit.fit import layout_for_block
 from pdftranslator.textfit.metrics import FontCache
@@ -118,38 +118,71 @@ def render_page(out: fitz.Document, proj: ProjPdfTrans, page_idx: int, default_f
                        fill=tuple(c / 255 for c in blk.bubble.get('fill') or (255, 255, 255)),
                        width=float(blk.bubble.get('stroke_w') or 1.0),
                        radius=radius if min(radius) > 0 else None, overlay=True)
-    writers: Dict[str, fitz.TextWriter] = {}
-    colors: Dict[str, tuple] = {}
+    writers: Dict[tuple, fitz.TextWriter] = {}   # one per colour (TextWriter has one colour)
+    decorations = []                               # (p0, p1, colour, width) underline / strike
     for blk in pdata.blocks:
         if not blk.translation.strip() or blk.keeps_original:
             continue
         a = blk.angle
         fbox = to_frame(blk.xyxy, W, H, a)
         res = layout_for_block(blk, default_font_path, box=fbox)
-        font = FontCache.get(res.font_path)
-        color = tuple(c / 255 for c in blk.color)
+        base_color = tuple(c / 255 for c in blk.color)
         if a:
             px, py = point_from_frame(fbox[0], fbox[1], W, H, a)
-            tw = fitz.TextWriter(page.rect)
+            own: Dict[tuple, fitz.TextWriter] = {}
+            to_page = lambda x, y: (fitz.Point(px + x - fbox[0], py + y - fbox[1]) - (px, py)) * fitz.Matrix(a) + (px, py)  # noqa: E731
             for run in res.runs:
-                if run.text:
-                    tw.append((px + run.x - fbox[0], py + run.y - fbox[1]), run.text, font=font, fontsize=res.size)
-            tw.write_text(page, color=color, morph=(fitz.Point(px, py), fitz.Matrix(a)))
+                if not run.text:
+                    continue
+                color = _run_color(run, base_color)
+                tw = own.get(color) or own.setdefault(color, fitz.TextWriter(page.rect))
+                tw.append((px + run.x - fbox[0], py + run.y - fbox[1]), run.text,
+                          font=FontCache.get(run.font_path or res.font_path), fontsize=run.size or res.size)
+                decorations.extend(_decorations(run, res.size, color, to_page))
+            for color, tw in own.items():
+                tw.write_text(page, color=color, morph=(fitz.Point(px, py), fitz.Matrix(a)))
         else:
-            key = f'{res.font_path}|{color}'
-            tw = writers.get(key)
-            if tw is None:
-                tw = writers[key] = fitz.TextWriter(page.rect)
-                colors[key] = color
             for run in res.runs:
-                if run.text:
-                    tw.append((run.x, run.y), run.text, font=font, fontsize=res.size)
+                if not run.text:
+                    continue
+                color = _run_color(run, base_color)
+                tw = writers.get(color) or writers.setdefault(color, fitz.TextWriter(page.rect))
+                tw.append((run.x, run.y), run.text, font=FontCache.get(run.font_path or res.font_path),
+                          fontsize=run.size or res.size)
+                decorations.extend(_decorations(run, res.size, color, lambda x, y: fitz.Point(x, y)))
         stats['text_blocks'] += 1
         if blk.caution:
             stats['caution'] += 1
-    for key, tw in writers.items():
-        tw.write_text(page, color=colors[key])
+    for color, tw in writers.items():
+        tw.write_text(page, color=color)
+    for p0, p1, color, width in decorations:
+        page.draw_line(p0, p1, color=color, width=width, overlay=True)
     return stats
+
+
+def _run_color(run, base_color: tuple) -> tuple:
+    st = run.style
+    rgb = st.rgb() if st is not None else None
+    return tuple(c / 255 for c in rgb) if rgb else base_color
+
+
+def _decorations(run, size: float, color: tuple, to_page) -> list:
+    """Underline / strike-through segments of an inline-styled run (Times-like metrics:
+    underline 0.17 em below the baseline (clear of the Vietnamese dot below), strike at 0.26 em above, 0.05 em thick)."""
+    st = run.style
+    if st is None or not (st.underline or st.strike) or not run.text.strip():
+        return []
+    lead = len(run.text) - len(run.text.lstrip())
+    trail = len(run.text) - len(run.text.rstrip())
+    sz = run.size or size
+    x0 = run.x + (run.width * lead / len(run.text) if lead else 0.0)
+    x1 = run.x + run.width - (run.width * trail / len(run.text) if trail else 0.0)
+    w = max(0.4, 0.05 * sz)
+    out = []
+    for on, dy in ((st.underline, 0.17 * sz), (st.strike, -0.26 * sz)):
+        if on:
+            out.append((to_page(x0, run.y + dy), to_page(x1, run.y + dy), color, w))
+    return out
 
 
 def _cover_placement(page: fitz.Page, im: Dict) -> None:
@@ -163,7 +196,7 @@ def render_pdf(proj: ProjPdfTrans, out_path: str, pages: Optional[Iterable[int]]
     src = fitz.open(proj.pdf_path)
     usage: Dict[int, int] = {}
     for p in src:
-        for info in p.get_image_info(xrefs=True):
+        for info in image_infos(p):
             if info.get('xref'):
                 usage[int(info['xref'])] = usage.get(int(info['xref']), 0) + 1
     pages = list(range(src.page_count)) if pages is None else list(pages)
@@ -171,12 +204,18 @@ def render_pdf(proj: ProjPdfTrans, out_path: str, pages: Optional[Iterable[int]]
     for i in pages:
         if stop_event is not None and stop_event.is_set():
             break
+        if proj.is_removed(i):
+            continue
         st = render_page(src, proj, i, default_font_path, usage)
         total['pages'] += 1
         for k, v in st.items():
             total[k] += v
         if progress:
             progress(i)
+    removed = proj.removed_pages()
+    if removed and len(removed) < src.page_count:
+        src.delete_pages(removed)  # pages removed in the page list are left out of the output
+        total['pages_removed'] = len(removed)
     src.subset_fonts()
     os.makedirs(osp.dirname(osp.abspath(out_path)), exist_ok=True)
     tmp = out_path + '.tmp'
@@ -192,7 +231,7 @@ def render_page_preview(proj: ProjPdfTrans, page_idx: int, dpi: float = 144, def
     from .document import pixmap_to_ndarray
     src = fitz.open(proj.pdf_path)
     usage: Dict[int, int] = {}
-    for info in src[page_idx].get_image_info(xrefs=True):
+    for info in image_infos(src[page_idx]):
         if info.get('xref'):
             usage[int(info['xref'])] = usage.get(int(info['xref']), 0) + 1
     render_page(src, proj, page_idx, default_font_path, usage)

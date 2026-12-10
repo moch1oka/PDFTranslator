@@ -11,18 +11,39 @@ Chạy trên Windows (đã test kỹ) và Linux (chưa test). Python 3.12. Phiê
 
 ## Cài đặt
 
+Windows, giống BallonsTranslator: chạy `scripts\install.bat`, xong thì mở bằng `launch_win.bat`.
+Python được cài vào môi trường riêng trong thư mục chương trình, không đụng tới Python của máy.
+
+| Cách | Lệnh | Môi trường |
+|---|---|---|
+| A (mặc định) | `scripts\install.bat` | Python 3.12 portable (bản embeddable của python.org) + pip + uv trong `python\`; máy không cần có Python |
+| B | `scripts\install.bat -Method venv` | `.venv\` tạo từ Python 3.10+ đã cài trên máy |
+
+PyTorch được chọn theo máy: có GPU NVIDIA (`nvidia-smi`) thì bản CUDA (cu128 cho card compute ≥ 7.5,
+cu118 cho card cũ hơn), không có thì bản CPU. Ép bản khác: `-Torch cpu|cu118|cu128`, bỏ qua: `-Torch none`.
+Cài mới từ đầu (tải chương trình về `.\PDFTranslator`): chạy riêng file `install.ps1` ở thư mục bất kỳ,
+có git thì clone (cập nhật bằng git), không thì tải zip.
+
+Cài tay:
+
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python -m pdftranslator.utils.package_installer torch      # torch hợp với máy
 ```
 
-Tuỳ chọn:
-- `torch` (bản CPU: `pip install torch --index-url https://download.pytorch.org/whl/cpu`) cho inpainter
-  `aot` / `lama_*` và `ctd` trên GPU. `ctd` trên CPU chạy ONNX qua OpenCV, không cần torch.
-- `ctranslate2 sentencepiece transformers` cho translator offline `m2m100`.
-- MinerU (khuyên dùng, xem bên dưới) cài trong venv riêng.
+Thư viện riêng của từng module (torch, manga-ocr, deepl, onnxruntime, …) không cần cài trước: khi chọn
+module mà thiếu gói, chương trình tự `pip install` (Settings > General > "Install missing libraries
+automatically"; tắt thì báo lệnh pip để tự chạy). Model tự tải về `data/models` lần đầu dùng (kiểm tra
+sha256, mirror Hugging Face đặt được trong Settings). MinerU (khuyên dùng, xem bên dưới) cài trong venv
+riêng.
 
-Model tự tải về `data/models` lần đầu dùng (có kiểm tra sha256).
+### Cập nhật
+
+Settings > General > Updates: nguồn cập nhật là một fork GitHub (`owner/repo`) và nhánh. Bản cài bằng
+git: `git fetch` rồi `merge --ff-only` (thay đổi chưa commit được `stash` trước). Bản zip: lấy release
+mới nhất, sao lưu bản cũ vào `data/last_version`, không đụng `config/`, `data/`, `fonts/`, môi trường
+Python. requirements.txt đổi thì cài lại gói. Bật "Check for updates at startup" để được báo ở thanh dưới.
 
 ## Cấu trúc thư mục
 
@@ -84,16 +105,31 @@ python -m venv .venv_mineru
 | Bước | Module | Ghi chú |
 |---|---|---|
 | Phát hiện chữ | `pdftextlayer` (mặc định), `mineru`, `ctd`, `windows_ocr_text`, `opencv_text` | Box luôn có nguồn: `pdf_text` (chữ thật), `pdf_hidden` (lớp OCR ẩn), `image` (chữ trong ảnh) |
-| OCR | `windows_ocr`, `llm_ocr`, `none_ocr` | Mỗi dòng OCR giữ riêng, không bao giờ gộp dòng |
-| Xoá chữ | `opencv-tela` (mặc định), `fill_bg`, `aot`, `lama_mpe`, `lama_large_512px` | |
-| Dịch | `google` (mặc định), `deeplx_api`, `papago`, `yandex_foswly`, `m2m100`, `llm`, `copy_source` | Chuyển từ BallonsTranslator, xem bảng dưới |
+| OCR | `windows_ocr`, `llm_ocr`, `none_ocr`, và từ BallonsTranslator: `mit48px`, `mit48px_ctc`, `manga_ocr`, `ppv6_onnx` (PaddleOCR ONNX), `PaddleOCRVLManga`, `hayai_ocr_v2_7_supernova`, `google_vision`, `google_lens_exp`, `google_screen_ai_ocr`, `stariver_ocr` | Mỗi dòng OCR giữ riêng, không bao giờ gộp dòng |
+| Xoá chữ | `opencv-tela` (mặc định), `fill_bg`, `aot`, `lama_mpe`, `lama_large_512px`, `llm_inpaint` | `llm_inpaint`: model sinh ảnh (OpenAI `images/edits`, Gemini/OpenRouter qua chat, Codex) |
+| Dịch | `google` (mặc định), `deeplx_api`, `papago`, `yandex_foswly`, `m2m100`, `llm`, `copy_source`, `baidu`, `caiyun`, `deepl`, `yandex`, `sakura`, `sugoi`, `eztrans` | Chuyển từ BallonsTranslator, xem bảng dưới |
 | Kiểm tra | `basic`, `llm_checker` | Sửa qua bộ vá an toàn, không ghi đè bừa |
 
-Module LLM dùng API kiểu OpenAI (`api_url`, `model`); `api_key` được để trống (server local).
+Module LLM (`llm_ocr`, `llm`, `llm_inpaint`) có ô **Provider**: Custom (tự nhập `api_url`, `model`,
+`api_key`), OpenAI, Gemini, OpenRouter, DeepSeek, LM Studio, Ollama, Codex. Key, URL và danh sách model
+của từng provider đặt một lần ở Settings > LLM providers; Codex đăng nhập bằng tài khoản ChatGPT (hoặc
+lấy đăng nhập của Codex CLI). Ở thanh dưới và hộp Run, nút chọn module có mục "LLM" → provider → model,
+và Language → Source/Target cho translator.
+
+### Settings
+
+General (giao diện sáng/tối, mở lại project cuối, DPI raster — 0 = DPI gốc của ảnh trong PDF, đuôi file,
+số bản sao lưu, thư mục cache + dung lượng + xoá cache, giải phóng VRAM, cập nhật, mirror PyPI/Hugging
+Face, tự cài thư viện, cài PyTorch) → LLM providers → Text detection / OCR / Inpaint / Translator (cài
+đặt chung của bước ở trên, rồi module và tham số) → Typesetting (font, giãn dòng, lề trang, bước giãn
+dòng) → Quality check. Đổi thư mục cache thì cache cũ được chuyển sang và PDF đang mở được mở lại.
+
+Chuột phải một trang ở danh sách trang: chạy pipeline chỉ trang đó, hoặc bỏ trang (không dịch, không có
+trong PDF xuất ra; khôi phục được; hỏi xác nhận, có ô "không hỏi lại").
 
 ### Translator
 
-Chuyển từ BallonsTranslator, chỉ giữ những cái chạy được trên máy này không cần key. Khác biệt chung:
+Chuyển từ BallonsTranslator. Khác biệt chung:
 gọi API bằng `requests` (không cần `openai`, `httpx`), lỗi thì báo lỗi rõ ràng chứ không trả chuỗi rỗng
 hay `[ERROR]`, ngôn ngữ dùng đúng tên trong danh sách ngôn ngữ của app.
 
@@ -106,10 +142,16 @@ hay `[ERROR]`, ngôn ngữ dùng đúng tên trong danh sách ngôn ngữ của 
 | `m2m100` | Không (model đã tải) | 25 | Offline, CPU chạy int8 (~1.5 GB RAM) |
 | `llm` | Server/API kiểu OpenAI (`api_url`, `model`, có thể cần `api_key`) | 25 | Glossary, history các trang trước, gửi ảnh trang (vision), json_schema, giới hạn request/phút |
 | `copy_source` | Không | — | Chép chữ gốc, để test |
+| `baidu` | appId + key | | API Baidu Fanyi |
+| `caiyun` | token | | API Caiyun (Trung/Anh/Nhật) |
+| `deepl` | auth key | | Gói `deepl` (tự cài) |
+| `yandex` | API key | | Yandex Translate v1.5 |
+| `sakura` | Server Sakura LLM (llama.cpp) | Nhật → Trung | Bản 0.9 / 1.0 / GalTransl, glossary, thử lại khi lệch dòng |
+| `sugoi` | Model Sugoi trong `data/models/sugoi_translator` | Nhật → Anh | ctranslate2 + sentencepiece |
+| `eztrans` | Phần mềm ezTrans XP (32-bit) | Nhật → Hàn | Qua `msl-loadlib` |
 
-Đã bỏ: `baidu`, `yandex`, `deepl`, `caiyun` (cần key); `sakura` (cần server Sakura), `sugoi` (cần model
-chép tay), `eztrans` (cần phần mềm ezTrans XP). Trong `yandex_foswly` đã bỏ MSEdge (Microsoft tắt endpoint
-lấy token, lỗi 404) và YandexCloud (không key thì lỗi 419, có key là API trả phí).
+Trong `yandex_foswly` đã bỏ MSEdge (Microsoft tắt endpoint lấy token, lỗi 404) và YandexCloud (không key
+thì lỗi 419, có key là API trả phí).
 
 Thử một translator với cài đặt đã lưu (`config/config.json`; key nếu có không in ra):
 
@@ -127,8 +169,7 @@ python -X utf8 tools/check_translator.py deeplx_api
 - **`m2m100`**: không cần làm gì, model (5 GB, đã kiểm sha256) ở `data/models/m2m100-1.2B-ctranslate2`.
   Lần đầu nạp model mất ~15 giây. Cần các gói `ctranslate2`, `sentencepiece`, `transformers` (đã cài).
 
-LLM chưa chuyển: profile LLM và đăng nhập Codex (cài đặt nằm luôn trong module), tóm tắt trang/bộ nhớ
-nén, đánh dấu prompt cache. Số token của history được ước lượng theo độ dài chữ (BT dùng tiktoken).
+LLM chưa chuyển: tóm tắt trang/bộ nhớ nén, đánh dấu prompt cache. Số token của history được ước lượng theo độ dài chữ (BT dùng tiktoken).
 
 ### Google dùng vào việc gì
 

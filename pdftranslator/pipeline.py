@@ -53,6 +53,28 @@ class ModuleCache:
         self._mods: Dict[str, object] = {}
         self.lock = threading.Lock()
 
+    def unload_all(self) -> int:
+        """Drop every loaded model (Settings > General > Free VRAM); returns how many
+        modules had one. The next run loads them again."""
+        n = 0
+        with self.lock:
+            for m in self._mods.values():
+                try:
+                    n += bool(m.unload_model(empty_cache=True))
+                except Exception:
+                    pass
+            self._mods.clear()
+        import gc
+        gc.collect()
+        try:
+            import sys
+            torch = sys.modules.get('torch')
+            if torch is not None and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        return n
+
     def get(self, module_type: str):
         key = pcfg.module.get_selected(module_type)
         with self.lock:
@@ -72,15 +94,6 @@ class ModuleCache:
                 if module_type == 'translator':
                     m.set_languages(pcfg.module.translate_source, pcfg.module.translate_target)
             return m
-
-    def unload_all(self) -> None:
-        with self.lock:
-            for m in self._mods.values():
-                try:
-                    m.unload_model(True)
-                except Exception:
-                    pass
-            self._mods.clear()
 
 
 Callback = Callable[..., None]
@@ -209,6 +222,7 @@ class Pipeline:
     # ---- driver ---------------------------------------------------------------
     def run(self, opts: RunOptions) -> Dict[str, List]:
         pages = opts.pages if opts.pages is not None else self.proj.page_keys()
+        pages = [i for i in pages if not self.proj.is_removed(i)]
         steps = [s for s in STEPS if opts.steps.get(s)]
         errors: List = []
         self._warnings = []
@@ -300,7 +314,7 @@ def keep_unfit(blocks) -> int:
             m = TextMeasure(block_font_path(b, pcfg.pdf.default_font_path), b.font_size)
         except Exception:
             continue
-        if any(m.width(w) > (b.x1 - b.x0) + 0.01 for w in b.translation.split()):
+        if any(m.width(w) > (b.x1 - b.x0) + 0.01 for w in b.plain_translation.split()):
             b.translation, b.keep_original = '', 'unfit'
             b.fit_state = 'none'
             b.caution = {'code': 'fit_unfit_kept', 'message': 'Bản dịch không vừa khung trong ảnh ở cỡ chữ gốc '

@@ -158,6 +158,8 @@ class Canvas(QGraphicsScene):
         self._draw_start: Optional[QPointF] = None
         self._draw_item: Optional[QGraphicsRectItem] = None
         self.selectionChanged.connect(self._on_selection_changed)
+        from .preview_layers import PageLayers
+        self.layers = PageLayers(self)
 
     # ---- content ---------------------------------------------------------------
     def view_scale(self) -> float:

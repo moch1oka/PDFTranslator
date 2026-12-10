@@ -75,6 +75,8 @@ def main(argv=None) -> int:
     from pdftranslator.utils.config import pcfg
     shared.DEBUG = args.debug
     pcfg.load()
+    from pdftranslator.utils.sysperf import tune_process
+    tune_process()
     if args.headless:
         return run_headless(args)
 
@@ -95,4 +97,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == '__main__':
+    import multiprocessing
+    multiprocessing.freeze_support()   # PDF cache workers (spawn) in a frozen build
     sys.exit(main())

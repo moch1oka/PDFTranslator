@@ -42,7 +42,7 @@ class BasicChecker(QualityCheckerBase):
                     res.report.append(f'p{i + 1}: block {b.id} OCR không đọc được')
                 if self.get_param_value('flag_missing_glyph') and b.translation.strip():
                     try:
-                        miss = TextMeasure(block_font_path(b, pcfg.pdf.default_font_path), b.font_size).missing_glyphs(b.translation)
+                        miss = TextMeasure(block_font_path(b, pcfg.pdf.default_font_path), b.font_size).missing_glyphs(b.plain_translation)
                     except Exception:
                         miss = []
                     if miss:

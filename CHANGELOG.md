@@ -2,6 +2,63 @@
 
 ## Chưa phát hành
 
+- Cài đặt kiểu BallonsTranslator: `scripts\install.bat` (cách A: Python 3.12 portable + pip + uv trong
+  `python\`; cách B `-Method venv`: `.venv` từ Python có sẵn), PyTorch chọn theo GPU (cu128 / cu118 /
+  CPU, `-Torch` để ép), `launch_win.bat` để mở. `python -m pdftranslator.utils.package_installer torch`.
+- Module thiếu thư viện thì tự `pip install` khi chọn (torch đúng bản CUDA/CPU, mirror PyPI); model tự
+  tải theo danh sách kiểu BT (nhiều file, zip, sha256 được nhớ theo cỡ + ngày sửa, mirror Hugging Face).
+- OCR từ BallonsTranslator: `mit48px`, `mit48px_ctc`, `manga_ocr`, `ppv6_onnx`, `PaddleOCRVLManga`,
+  `hayai_ocr_v2_7_supernova`, `google_vision`, `google_lens_exp`, `google_screen_ai_ocr`, `stariver_ocr` (chạy trên từng dòng
+  như OCR của app; dòng dọc được xoay).
+- Translator từ BallonsTranslator: `baidu`, `caiyun`, `deepl`, `yandex`, `sakura`, `sugoi`, `eztrans`.
+- Provider LLM dùng chung (OpenAI, Gemini, OpenRouter, DeepSeek, LM Studio, Ollama, Codex đăng nhập
+  ChatGPT) cho `llm_ocr`, `llm` và inpainter mới `llm_inpaint` (OpenAI `images/edits` có mask, model ảnh
+  qua chat, Codex). Nút chọn module có menu LLM → provider → model và Language → Source/Target.
+- Hộp Run theo kiểu BT: bật/tắt từng bước, chọn module + nút cài đặt module, khoảng trang bằng thanh
+  kéo hai đầu (trang đã xong đánh dấu xanh), các tuỳ chọn chung của từng bước gập/mở được.
+- Chuột phải trang: "Run only this page", "Remove page" (bỏ khỏi pipeline và PDF xuất, khôi phục được,
+  hỏi xác nhận có ô không hỏi lại).
+- DPI raster 0 = DPI gốc: trung vị DPI các ảnh lớn trong PDF (72–600).
+- Settings sắp lại: General (sáng/tối, mở lại project cuối, DPI, đuôi file, sao lưu, thư mục cache +
+  dung lượng + xoá + mở, giải phóng VRAM, hiện lại mọi xác nhận, cập nhật + mirror + tự cài thư viện +
+  cài PyTorch) → LLM providers → các bước (cài đặt chung ở trên, module ở dưới) → Typesetting → Quality
+  check. Đổi thư mục cache thì chuyển cache cũ sang và mở lại PDF đang mở.
+- Cập nhật từ fork/nhánh GitHub (git `fetch` + `merge --ff-only`, hoặc release zip có sao lưu), hộp
+  Updates và kiểm tra khi mở app; phiên bản hiện dạng `0.1.0+<commit>`.
+- Cache PDF (lõi mới, `pdf/cache.py`): mỗi PDF có một thư mục trong thư mục cache (mặc định
+  `.pdftrans_cache` cạnh chương trình, đổi được bằng `cache.dir`), tên = tên PDF rút gọn + mã đường
+  dẫn, kèm `info.json` (tên, cỡ, ngày tạo/sửa, md5 100 KB đầu, dấu vân tay từng trang). Trong đó:
+  ảnh trang JPG, thumbnail, đối tượng gốc từng trang (lớp chữ, ảnh, link) dạng JSON, ảnh inpaint và
+  mask. PDF chỉ mở một lần; tách trang chạy nền bằng nhiều tiến trình (trang đang xem làm trước), hỏng
+  pool thì tự làm tuần tự. Mở lại: cùng cỡ và ngày sửa thì không tính gì; PDF đổi thì chỉ trang đổi
+  được tách lại và ảnh làm việc của trang đó bị bỏ. Project cũ: ảnh inpaint/mask được chuyển vào cache.
+  JSON project ghi `fingerprint` (cỡ + md5 đầu file) thay cho sha256 cả file.
+- Mở PDF nhanh hơn nhiều: lấy xref ảnh không còn qua `get_image_info(xrefs=True)` (băm mọi ảnh, ~0,1 s
+  mỗi trang scan, 46 s với sách 399 trang), nay khớp theo cỡ điểm ảnh, chỉ dùng cách chậm khi một trang
+  có hai ảnh cùng cỡ. Cùng kết quả trên 1353 trang thử.
+- Python báo quá tải khi CPU chỉ ~30 %: tắt "power throttling" (EcoQoS) của Windows 11 cho tiến trình,
+  OpenCV/torch dùng đủ số nhân.
+- Preview bản dịch trực tiếp trên canvas, không cần render PDF: ảnh trang → ảnh đã inpaint đúng vị trí
+  → che chữ gốc của box đã dịch → bong bóng nới → bản dịch, xếp bằng đúng code và font của bộ render
+  PDF (kết quả trùng bản render). Cập nhật ngay khi JSON đổi (pipeline, sửa tay, undo).
+- Thanh dưới: bấm biểu tượng của detector / OCR / inpaint / translator để bật/tắt bước đó (combo mờ
+  khi tắt); nút góc phải bật/tắt bản dịch, ảnh inpaint, mask (đỏ), vẽ box và viền box (Ctrl+B). Bỏ
+  bóng đổ, nút phẳng.
+- Khung giữa (preview) luôn chiếm ít nhất 60 % chiều ngang; panel chữ cuộn được thay vì đòi đủ chỗ.
+- Kiểu chữ trong dòng (in đậm, nghiêng, gạch chân, gạch ngang, đổi màu, chỉ số trên/dưới như H₂O,
+  10⁶) đi được từ OCR tới PDF:
+  - OCR trả markdown (`**đậm**`, `*nghiêng*`, `<u>`, `<span style="color:…">`, `^trên^`, `~dưới~`
+    và các thẻ HTML tương đương) được đọc bằng markdown-it-py (thay cho pandoc: thuần Python, không
+    cần cài file chạy riêng). Chữ gốc vẫn lưu dạng chữ thường, kiểu chữ lưu theo đoạn ký tự trên từng
+    dòng (`lines[].styles`) nên mọi luật dọn OCR không đổi. Kiểu chữ chung cả box (cả box in đậm)
+    thành kiểu của box.
+  - `llm_ocr` có tuỳ chọn "Read bold / italic / underline / colour (markdown)", bật mặc định.
+  - Google nhận đoạn có kiểu chữ dạng HTML (endpoint `translateHtml` giữ thẻ trên đúng từ đã dịch),
+    từ có chỉ số trên/dưới gửi dạng giữ nguyên không dịch; LLM nhận markdown; translator khác chỉ
+    giữ được kiểu chữ chung cả box.
+  - Bản dịch có kiểu chữ lưu dạng markdown (`markup: "md"`), sửa tay được trong panel (ô "Translation
+    is markdown"). Xếp chữ đo từng đoạn bằng đúng font Bold/Italic cùng họ, gạch chân/gạch ngang vẽ
+    bằng nét vector, màu theo từng đoạn.
 - Bỏ các luật sửa nội dung bản dịch: bản dịch là của máy dịch, phần mềm chỉ lo định dạng, vị trí và
   hình thức. Đã gỡ: "Unit" → "Bài", giữ nguyên lựa chọn / từ gợi ý / từ
   được luyện tiếng Anh ("is / are", "(leave)", "with might"), dòng công thức "chủ động / bị động", bỏ

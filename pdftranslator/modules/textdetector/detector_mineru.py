@@ -371,7 +371,8 @@ class MinerUDetector(TextDetectorBase):
         layout_boxes = [b.bbox for b in mp.text_blocks] if mp else None
         blocks = blocks_from_text_layer(page, page_idx, images, self.name, dls, layout_boxes=layout_boxes,
                                         figure_regions=[list(r) for r in mp.image_regions] if mp else None,
-                                        table_regions=[list(r) for r in mp.table_regions] if mp else None)
+                                        table_regions=[list(r) for r in mp.table_regions] if mp else None,
+                                        text_dict=proj.text_dict(page_idx))
         if not self.get_param_value('include_hidden'):
             blocks = [b for b in blocks if b.source != 'pdf_hidden']
         # MinerU paragraphs that no PDF line falls into: scanned text, MinerU's own OCR

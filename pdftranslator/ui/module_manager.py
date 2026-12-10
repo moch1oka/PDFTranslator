@@ -111,6 +111,12 @@ class ModuleManager:
         self.qc_thread.setup(self.pipeline, pages)
         self.qc_thread.start()
 
+    def free_vram(self) -> int:
+        """Unload the models of every module (not while a job runs)."""
+        if self.busy():
+            return -1
+        return self.modules.unload_all()
+
     def stop_all(self, wait: bool = False) -> None:
         for t in (self.run_thread, self.render_thread, self.qc_thread):
             if t.isRunning():

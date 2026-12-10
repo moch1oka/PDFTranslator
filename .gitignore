@@ -4,6 +4,9 @@ __pycache__/
 .pytest_cache/
 .venv/
 .venv_mineru/
+# portable Python of scripts/install.ps1 (method A)
+/python/
+install_temp/
 
 # Runtime state (created by the program)
 config/config.json

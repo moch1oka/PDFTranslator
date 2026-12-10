@@ -260,6 +260,9 @@ def same_text(a: str, b: str) -> bool:
 class BaseTranslator(BaseModule):
     max_chars_per_request = 4000
     keep_unchanged = True  # a translation equal to its source keeps the original glyphs
+    # how inline styles (bold, italic...) travel through the translator: 'html' (input is a
+    # richtext.Html string, reply is HTML), 'markdown', or None (plain text only)
+    markup_format = None
 
     def __init__(self, lang_source: str = 'English', lang_target: str = 'Tiếng Việt', **params):
         super().__init__(**params)
@@ -342,9 +345,12 @@ class BaseTranslator(BaseModule):
             return 0
         from pdftranslator.utils.ocrfix import (BLANK_TOKENS, count_blank_tokens, fix_ocr_text, ocr_garbled,
                                                 protect_blanks, restore_blanks)
-        fixed, inputs, blanks, raws = [], [], [], []
+        from pdftranslator.utils import richtext as rt
+        fixed, inputs, blanks, raws, styled = [], [], [], [], []
         for b in todo:
-            s = b.translation_input()
+            sp = b.translation_input_spans() if b.has_styles() else None
+            s = rt.to_plain(sp) if sp is not None else b.translation_input()
+            styled.append(sp if sp and rt.has_styles(sp) else None)
             if b.source in ('pdf_hidden', 'image'):
                 s = strip_bubble_edges(s, bool(b.bubble and b.bubble.get('round')))
             raws.append(s)
@@ -352,10 +358,28 @@ class BaseTranslator(BaseModule):
                 s = fix_ocr_text(s, self.lang_source)
             fixed.append(s)
         restore_list_arrows(todo, fixed)
-        for s in fixed:
+        # inline styles go to the translator as HTML (Google keeps the tags on the right
+        # words) or markdown (LLMs); a translator without markup only keeps a style shared
+        # by the whole block
+        plains, fmts, holders = [], [], []
+        for s, sp in zip(fixed, styled):
             s, bl = protect_blanks(s)
-            inputs.append(s)
+            plains.append(s)
             blanks.append(bl)
+            fmt, ph = None, []
+            if sp is not None:
+                sp = rt.remap_styles(sp, s)
+                fmt = self.markup_format if rt.has_styles(sp) else None
+                if fmt == 'html':
+                    s, ph = rt.to_html(sp)
+                elif fmt == 'markdown':
+                    s = rt.to_markdown(sp)
+                else:
+                    u = rt.uniform_style(sp)
+                    ph = [[rt.Span('', u)]] if u is not None and not u.plain else []
+            inputs.append(s)
+            fmts.append(fmt)
+            holders.append(ph)
 
         def run(batch):
             try:
@@ -374,6 +398,8 @@ class BaseTranslator(BaseModule):
             for i, t in zip(lost, again):
                 if count_blank_tokens(t) > count_blank_tokens(res[i]):
                     res[i] = t
+                    if fmts[i]:   # asked again in plain text: the styles are lost
+                        fmts[i], holders[i] = None, []
         # letters of a stray script ("nguyên형"): ask once more, else drop them
         odd = [i for i, (s, t) in enumerate(zip(inputs, res)) if stray_script(s, t, self.lang_target)]
         if odd:
@@ -386,7 +412,17 @@ class BaseTranslator(BaseModule):
                     res[i] = ' '.join(''.join(c for c in res[i] if c not in bad).split())
         ascii_only = self.lang_source == 'English'
         from pdftranslator.utils.ocrfix import garbage_token, garbled_share
-        for b, t, src, bl, fx, raw in zip(todo, res, inputs, blanks, fixed, raws):
+        for b, t, src, bl, fx, raw, fmt, ph in zip(todo, res, plains, blanks, fixed, raws, fmts, holders):
+            b.markup = ''
+            out_sp = None
+            if fmt == 'html':
+                out_sp = rt.from_html(t or '', ph)
+            elif fmt == 'markdown':
+                out_sp = rt.parse_markdown(t or '')
+            elif ph:   # one style over the whole block, translator without markup
+                out_sp = [rt.Span(t or '', ph[0][0].style)]
+            if out_sp is not None:
+                t = rt.to_plain(out_sp)
             # providers slip in zero-width characters (Google: 'Dự kiến ​​cuộc')
             b.translation = keep_numbering(src, restore_blanks(_ZERO_WIDTH.sub('', t or '').strip(), bl))
             if b.keep_original != 'never' and (b.source == 'image' or b.role == 'figure_label') \
@@ -414,6 +450,10 @@ class BaseTranslator(BaseModule):
             if self.keep_unchanged and b.keep_original != 'never' and b.translation and same_text(b.translation, src):
                 # names, codes, 'W.A.MOZART': redrawing them only loses the original look
                 b.translation, b.keep_original = '', 'same'
+            if out_sp is not None and b.translation:
+                sp = rt.remap_styles(out_sp, b.translation)
+                if rt.has_styles(sp):
+                    b.translation, b.markup = rt.to_markdown(sp), 'md'
             if b.fit_state != 'manual':
                 b.fit_state = 'none'
         return len(todo)

@@ -8,6 +8,8 @@ from typing import Dict, List
 
 import requests
 
+from pdftranslator.utils.richtext import Html
+
 from .base import BaseTranslator, ProviderError, register_translator  # noqa: F401 (ProviderError re-exported)
 
 USER_AGENT_BROWSER = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
@@ -18,6 +20,7 @@ GOOGLE_API_URL = 'https://translate-pa.googleapis.com/v1/translateHtml'
 
 @register_translator('google')
 class TransGoogle(BaseTranslator):
+    markup_format = 'html'
     params = {
         'delay': 0.0,
         'timeout': 15,
@@ -55,8 +58,11 @@ class TransGoogle(BaseTranslator):
             time.sleep(min(30.0, 2.0 * 3 ** attempt))  # 2, 6, 18 s
 
     def _one(self, text: str, src: str, tgt: str) -> str:
-        # the endpoint takes HTML: a plain newline is lost, <br> comes back
-        payload = [[[html.escape(text, quote=False).replace('\n', '<br>')], src, tgt], 'wt_lib']
+        # the endpoint takes HTML: a plain newline is lost, <br> comes back. Styled text
+        # (richtext.Html) is sent as is and its HTML reply returned as is.
+        is_html = isinstance(text, Html)
+        body = str(text) if is_html else html.escape(text, quote=False).replace('\n', '<br>')
+        payload = [[[body], src, tgt], 'wt_lib']
         r = self._post(payload)
         try:
             data = r.json()
@@ -68,6 +74,8 @@ class TransGoogle(BaseTranslator):
             out = first if isinstance(first, str) else (first[0] if isinstance(first, list) and first else None)
         if out is None:
             raise ProviderError(f'Unexpected Google Translate reply: {str(data)[:200]}')
+        if is_html:
+            return re.sub(r'\s*<br\s*/?>\s*', '<br>', out)
         return html.unescape(re.sub(r'\s*<br\s*/?>\s*', '\n', out))
 
     def _translate(self, src_list: List[str]) -> List[str]:

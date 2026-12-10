@@ -34,6 +34,33 @@ def file_sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def image_infos(page: fitz.Page) -> List[Dict]:
+    """``page.get_image_info(xrefs=True)`` without its cost: with ``xrefs=True`` PyMuPDF hashes
+    every image (~0.1 s per scanned page, a minute for a book). The xref is found from the
+    page's image list by pixel size instead; a page where two different images share a size
+    falls back to the slow call. Inline images get xref 0.
+
+    >>> d = fitz.open(); p = d.new_page()
+    >>> pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 3), False); pix.clear_with(200)
+    >>> x = p.insert_image(fitz.Rect(10, 10, 50, 40), pixmap=pix)
+    >>> [(i['xref'] == x, [round(v) for v in i['bbox']]) for i in image_infos(p)]
+    [(True, [10, 10, 50, 40])]
+    """
+    infos = page.get_image_info()
+    sizes: Dict[Tuple[int, int], set] = {}
+    for img in page.get_images(full=True):
+        sizes.setdefault((int(img[2]), int(img[3])), set()).add(int(img[0]))
+    if any(len(v) > 1 for v in sizes.values()):
+        return page.get_image_info(xrefs=True)
+    out = []
+    for info in infos:
+        xs = sizes.get((int(info.get('width', 0)), int(info.get('height', 0))))
+        d = dict(info)
+        d['xref'] = next(iter(xs)) if xs else 0
+        out.append(d)
+    return out
+
+
 def pixmap_to_ndarray(pix: fitz.Pixmap) -> np.ndarray:
     """Pixmap -> uint8 RGB or RGBA array (copied)."""
     if pix.colorspace is not None and pix.colorspace.n not in (1, 3):
@@ -80,7 +107,7 @@ class PdfDocument:
         page = self.page(idx)
         out: List[ImageInfo] = []
         seen: Counter = Counter()
-        for info in page.get_image_info(xrefs=True):
+        for info in image_infos(page):
             xref = int(info.get('xref') or 0)
             if xref <= 0:
                 continue  # inline images cannot be replaced; ignored for inpainting
@@ -98,7 +125,7 @@ class PdfDocument:
             c: Counter = Counter()
             doc = self.handle()
             for p in doc:
-                for info in p.get_image_info(xrefs=True):
+                for info in image_infos(p):
                     if info.get('xref'):
                         c[int(info['xref'])] += 1
             self._xref_usage = c

@@ -59,7 +59,15 @@ class ModuleSpec:
         if not self.available:
             raise LazyModuleError(self.availability_error or f'{self.key} is not available on this platform.')
         try:
-            module = importlib.import_module(self.import_path)
+            try:
+                module = importlib.import_module(self.import_path)
+            except ModuleNotFoundError:
+                if not self.dependencies:
+                    raise
+                # BT: install the module's missing libraries (Settings > General), then retry
+                from pdftranslator.utils.package_installer import ensure_requirements
+                ensure_requirements(self.key, self.dependencies)
+                module = importlib.import_module(self.import_path)
             self.resolved_class = getattr(module, self.class_name)
             setattr(self.resolved_class, '_module_spec', self)
             return self.resolved_class

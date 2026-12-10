@@ -74,14 +74,36 @@ class RenderConfig:
 
 
 @dataclass
+class CacheConfig:
+    dir: str = ''              # '' = <app>/.pdftrans_cache
+    enabled: bool = True
+    workers: int = 0           # page extraction processes, 0 = CPU count - 1 (max 8)
+
+
+@dataclass
+class UpdateConfig:
+    check_on_startup: bool = True
+    fork: str = 'moch1oka/PDFTranslator'   # GitHub "owner/repo" (or URL) updates come from
+    branch: str = 'main'
+    pypi_mirror: str = ''                  # index URL for pip (empty = pypi.org)
+    hf_mirror: str = ''                    # Hugging Face endpoint for model downloads
+    auto_install: bool = True              # install missing Python packages of a module when it is used
+
+
+@dataclass
 class ProgramConfig:
     darkmode: bool = False
+    reopen_last_project: bool = False
     recent_proj_list: List[str] = field(default_factory=list)
+    dont_ask: Dict[str, bool] = field(default_factory=dict)   # confirmations with "don't ask again"
+    llm_profiles: Dict[str, Dict] = field(default_factory=dict)  # provider -> stored profile (llm_profiles.py)
+    update: UpdateConfig = field(default_factory=UpdateConfig)
     module: ModuleConfig = field(default_factory=ModuleConfig)
     pdf: PdfConfig = field(default_factory=PdfConfig)
     layout: LayoutConfig = field(default_factory=LayoutConfig)
     project: ProjectConfig = field(default_factory=ProjectConfig)
     render: RenderConfig = field(default_factory=RenderConfig)
+    cache: CacheConfig = field(default_factory=CacheConfig)
 
     def to_dict(self) -> Dict:
         return asdict(self)

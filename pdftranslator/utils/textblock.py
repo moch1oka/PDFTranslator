@@ -42,13 +42,20 @@ class LineInfo:
     bbox: List[float]
     baseline: float = 0.0
     text: str = ''
+    # inline styles of the line's source text: [[start, end, {'b': 1, 'i': 1, 'u': 1, 's': 1,
+    # 'c': '#rrggbb', 'sup'/'sub': 1}], ...] char ranges (utils/richtext.py)
+    styles: List = field(default_factory=list)
 
     def to_dict(self) -> Dict:
-        return {'bbox': _round_box(self.bbox), 'baseline': round(float(self.baseline), 2), 'text': self.text}
+        d = {'bbox': _round_box(self.bbox), 'baseline': round(float(self.baseline), 2), 'text': self.text}
+        if self.styles:
+            d['styles'] = self.styles
+        return d
 
     @classmethod
     def from_dict(cls, d: Dict) -> 'LineInfo':
-        return cls(bbox=list(d.get('bbox', [0, 0, 0, 0])), baseline=float(d.get('baseline', 0.0)), text=str(d.get('text', '')))
+        return cls(bbox=list(d.get('bbox', [0, 0, 0, 0])), baseline=float(d.get('baseline', 0.0)),
+                   text=str(d.get('text', '')), styles=list(d.get('styles') or []))
 
 
 @dataclass
@@ -87,11 +94,14 @@ class PdfTextBlock:
     # closed speech bubble around raster text (pt): 'box', usable 'rects', 'fill', 'stroke',
     # 'stroke_w', 'radius'; 'draw' = a larger bubble the fit step drew for a longer translation
     bubble: Optional[Dict] = None
+    # format of ``translation``: '' plain text, 'md' markdown with inline styles (bold, italic,
+    # underline, colour... utils/richtext.py), set when the source lines carry styles
+    markup: str = ''
 
     FIELDS = ('id', 'source', 'det_model', 'xyxy', 'orig_xyxy', 'fit_xyxy', 'lines', 'text', 'translation',
               'direction', 'angle', 'align', 'font_family', 'font_file', 'font_size', 'color', 'bold', 'italic',
               'line_spacing', 'letter_spacing', 'image_ref', 'caution', 'fit_state', 'locked', 'keep_original',
-              'role', 'bubble')
+              'role', 'bubble', 'markup')
 
     def __post_init__(self):
         self.xyxy = [float(v) for v in self.xyxy]
@@ -185,21 +195,110 @@ class PdfTextBlock:
         >>> PdfTextBlock([0, 0, 50, 20], text=['the process-', 'scapula'], lines=[LineInfo([0, 0, 50, 9]), LineInfo([0, 10, 50, 19])]).translation_input()
         'the process-scapula'
         """
+        return ''.join(c for c, _ in self._joined_chars())
+
+    def translation_input_spans(self):
+        """:meth:`translation_input` with the inline styles of the source lines (richtext spans).
+
+        >>> b = PdfTextBlock([0, 0, 50, 20], source='image', lines=[LineInfo([0, 0, 50, 9]), LineInfo([0, 10, 50, 19])])
+        >>> from .richtext import parse_markdown, to_markdown
+        >>> b.set_styled_lines([parse_markdown('the **left** ven-'), parse_markdown('*tricle*')])
+        >>> b.text, b.has_styles(), to_markdown(b.translation_input_spans())
+        (['the left ven-', 'tricle'], True, 'the **left** ven*tricle*')
+        """
+        from .richtext import spans_from_chars
+        return spans_from_chars(self._joined_chars())
+
+    def line_spans(self, i: int):
+        from .richtext import Span, spans_from_ranges
+        t = self.text[i] if i < len(self.text) else ''
+        st = self.lines[i].styles if i < len(self.lines) and len(self.lines) == len(self.text) else None
+        return spans_from_ranges(t, st) if st else ([Span(t)] if t else [])
+
+    def has_styles(self) -> bool:
+        return len(self.lines) == len(self.text) and any(ln.styles for ln in self.lines)
+
+    def set_styled_lines(self, spans_per_line) -> None:
+        """Source lines from styled spans (OCR markdown): plain text in ``text``, styles on the
+        lines; a style every char of the block shares becomes the block's own (``bold``...)."""
+        from .richtext import to_plain
+        self.set_ocr_lines([to_plain(s) for s in spans_per_line])
+        self.attach_line_styles(spans_per_line)
+
+    def attach_line_styles(self, rows) -> None:
+        """Put styled rows (richtext span lists) on the lines whose text they spell, in order;
+        bold / italic shared by every char of the block becomes the block's own style.
+
+        >>> from .richtext import parse_markdown
+        >>> b = PdfTextBlock([0, 0, 50, 20], lines=[LineInfo([0, 0, 50, 9]), LineInfo([0, 10, 50, 19])], text=['Unit 4', 'Past'])
+        >>> b.attach_line_styles([parse_markdown('**Unit 4**'), parse_markdown('**Past**')]); b.bold, b.has_styles()
+        (True, False)
+        """
+        from .richtext import Span, ranges_from_spans, to_plain, uniform_style
+        if len(self.lines) != len(self.text):
+            return
+        pos, matched = 0, {}
+        for i, t in enumerate(self.text):
+            for j in range(pos, len(rows)):
+                if to_plain(rows[j]) == t and t:
+                    matched[i], pos = rows[j], j + 1
+                    break
+        if not matched:
+            return
+        uni = uniform_style([sp for i, t in enumerate(self.text) if t.strip()
+                             for sp in (matched.get(i) or [Span(t)])])
+        if uni is not None and not uni.plain and not (uni.underline or uni.strike or uni.script or uni.color):
+            self.bold, self.italic = self.bold or uni.bold, self.italic or uni.italic
+            matched = {}
+        for i, ln in enumerate(self.lines):
+            ln.styles = ranges_from_spans(matched[i]) if i in matched else []
+
+    @property
+    def plain_translation(self) -> str:
+        """The translation without markup (measuring, checks)."""
+        if self.markup != 'md' or not self.translation:
+            return self.translation
+        from .richtext import to_plain
+        return to_plain(self.translation)
+
+    def translation_spans(self):
+        from .richtext import Span, parse_markdown
+        if self.markup == 'md':
+            return parse_markdown(self.translation)
+        return [Span(self.translation)] if self.translation else []
+
+    def _joined_chars(self):
+        from .richtext import PLAIN
         if self.is_word_list():
             # a table cell listing one word per line ("I / she / they") is a list, not a
             # phrase; sent whole with " / " (one word alone lost its sense: "saw" -> "cái cưa")
             # and split back into lines by split_word_list()
-            return ' / '.join(t.strip() for t in self.text if t.strip())
+            return [(c, PLAIN) for c in ' / '.join(t.strip() for t in self.text if t.strip())]
+        chars: List = []   # (char, style) of the joined text
         out = ''
         lens = [self._line_len(i) for i in range(len(self.text))]
         longest = max((v for v in lens if v), default=0)
         prev = None
+
+        def line_chars(i):
+            raw = self.text[i]
+            lead = len(raw) - len(raw.lstrip())
+            cs = [(c, sp.style) for sp in self.line_spans(i) for c in sp.text]
+            return cs[lead:lead + len(raw.strip())]
+
+        def sep(ch):
+            a = chars[-1][1] if chars else PLAIN
+            b = lc[0][1] if lc else PLAIN
+            return [(ch, a if a == b else PLAIN)]
+
         for i, t in enumerate(self.text):
             t = t.strip()
             if not t:
                 continue
+            lc = line_chars(i)
             if not out:
                 out = t
+                chars = list(lc)
             elif re.search(r'[A-Za-zÀ-ỹ]-$', out) and t[:1].islower():
                 # re-join a word hyphenated at the line end; a figure label breaks at the hyphen
                 # of a compound ("Coracoid process- / scapula" is "process-scapula", not
@@ -208,13 +307,20 @@ class PdfTextBlock:
                     or out[-2] == t[0] == t[1:2]
                 left = re.search(r'([A-Za-zÀ-ỹ]+)-$', out).group(1)
                 compound = self.source == 'image' and len(left) >= 5 and len(re.match(r'[a-zà-ỹ]*', t).group()) >= 4
-                out = out + t if compound or tripled else out[:-1] + t
+                if compound or tripled:
+                    out, chars = out + t, chars + lc
+                else:
+                    out, chars = out[:-1] + t, chars[:-1] + lc
             elif self._broken_on_purpose(out, t, lens[prev] if prev is not None else None, lens[i], longest):
                 out += '\n' + t
+                chars = chars + sep('\n') + lc
             else:
                 out += ' ' + t
+                chars = chars + sep(' ') + lc
             prev = i
-        return out
+        if len(chars) != len(out):   # never: styles and text out of step -> plain
+            chars = [(c, PLAIN) for c in out]
+        return chars
 
     def is_word_list(self) -> bool:
         """A table cell of one word per line ("enjoyed / saw / went").

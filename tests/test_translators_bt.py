@@ -187,7 +187,8 @@ def test_translate_blocks_keeps_blanks_and_breaks():
 def test_only_working_translators_are_registered():
     from pdftranslator.modules import valid_module_keys
     assert sorted(valid_module_keys('translator')) == [
-        'copy_source', 'deeplx_api', 'google', 'llm', 'm2m100', 'papago', 'yandex_foswly']
+        'baidu', 'caiyun', 'copy_source', 'deepl', 'deeplx_api', 'eztrans', 'google', 'llm', 'm2m100', 'papago',
+        'sakura', 'sugoi', 'yandex', 'yandex_foswly']
 
 
 def test_unsupported_language_lists_supported():

@@ -64,6 +64,8 @@ class TextPanel(QWidget):
         browse = QToolButton(); browse.setText('…'); browse.clicked.connect(self.browse_font)
         self.locked = QCheckBox(self.tr('Lock box (pipeline/QC/fit will not change it)'))
         self.keep = QCheckBox(self.tr('Keep original (not erased, not translated)'))
+        self.markup = QCheckBox(self.tr('Translation is markdown (**bold**, *italic*, <u>underline</u>, colour...)'))
+        self.markup.setToolTip(self.tr('Inline styles read by OCR / kept by the translator. Untick to render the text as typed.'))
 
         form = QFormLayout()
         form.addRow(self.tr('Font size'), self.font_size)
@@ -100,6 +102,7 @@ class TextPanel(QWidget):
         lay.addWidget(self.src_edit, 2)
         lay.addWidget(QLabel(self.tr('Translation')))
         lay.addWidget(self.trans_edit, 3)
+        lay.addWidget(self.markup)
         lay.addLayout(form)
         lay.addWidget(self.locked)
         lay.addWidget(self.keep)
@@ -133,6 +136,7 @@ class TextPanel(QWidget):
             self.caution.hide()
         self.src_edit.setPlainText('\n'.join(blk.text))
         self.trans_edit.setPlainText(blk.translation)
+        self.markup.setChecked(blk.markup == 'md')
         self.font_size.setValue(blk.font_size)
         self.line_spacing.setValue(blk.line_spacing)
         self.letter_spacing.setValue(blk.letter_spacing)
@@ -167,6 +171,7 @@ class TextPanel(QWidget):
         new = {
             'text': self.src_edit.toPlainText().split('\n') if self.src_edit.toPlainText() else [],
             'translation': self.trans_edit.toPlainText().strip(),
+            'markup': 'md' if self.markup.isChecked() else '',
             'font_size': round(self.font_size.value(), 2),
             'line_spacing': round(self.line_spacing.value(), 3),
             'letter_spacing': round(self.letter_spacing.value(), 3),

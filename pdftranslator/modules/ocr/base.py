@@ -22,6 +22,7 @@ from ..base import BaseModule, DEFAULT_DEVICE, DEVICE_SELECTOR, LOGGER
 from ..exceptions import ModuleRunError
 
 OCR = Registry('OCR')
+TextBlock = PdfTextBlock  # name used by modules ported from BT (type hints)
 
 
 def register_OCR(name: str):
@@ -34,9 +35,28 @@ def register_OCR(name: str):
 
 class OCRBase(BaseModule):
     line_level = True  # False: engine prefers whole-block crops (result split by '\n')
+    # the engine returns inline markdown (**bold**, *italic*, <u>, colour spans, ^sup^...):
+    # parsed into plain text + line styles (utils/richtext.py)
+    markdown = False
 
     def ocr_img(self, img: np.ndarray) -> str:
         raise NotImplementedError
+
+    def returns_markdown(self) -> bool:
+        return bool(self.markdown)
+
+    def _plain_and_rows(self, raw: str):
+        """(plain text, styled rows) of one engine reply."""
+        if not self.returns_markdown():
+            return raw, []
+        from pdftranslator.utils.richtext import parse_markdown, remap_styles, to_plain
+        rows = []
+        for ln in (raw or '').splitlines():
+            if not ln.strip():
+                continue
+            sp = parse_markdown(ln)
+            rows.append(remap_styles(sp, self._clean(to_plain(sp))))
+        return '\n'.join(to_plain(r) for r in rows), rows
 
     def run_ocr(self, img: np.ndarray, blk_list: List[PdfTextBlock], conv=None, img_angle: int = 0) -> None:
         """OCR ``blk_list`` on ``img``; ``conv`` maps a pt rect to px rect of ``img``.
@@ -50,11 +70,14 @@ class OCRBase(BaseModule):
                 return
             rel = (int(getattr(blk, 'angle', 0) or 0) - int(img_angle)) % 360
             try:
+                styled = []
                 if self.line_level and blk.lines:
                     raws = []
                     for ln in blk.lines:
                         crop = self._crop(img, conv(ln.bbox) if conv else ln.bbox, w, h, pad_ratio=0.12)
-                        raws.append(self.ocr_img(rot_px(crop, rel)) if crop is not None else '')
+                        raw, st = self._plain_and_rows(self.ocr_img(rot_px(crop, rel)) if crop is not None else '')
+                        raws.append(raw)
+                        styled.extend(st)
                     rows = [p for p in (raws[0] or '').splitlines() if p.strip()] if len(raws) == 1 else []
                     if len(rows) > 1 and not blk.angle and blk.direction == 'h':
                         self._split_rows(blk, rows)  # spec: OCR never joins lines
@@ -63,8 +86,11 @@ class OCRBase(BaseModule):
                         self._drop_unread_lines(blk)
                 else:
                     crop = self._crop(img, conv(blk.xyxy) if conv else blk.xyxy, w, h, pad_ratio=0.05)
-                    raw = self.ocr_img(np.ascontiguousarray(rot_px(crop, rel))) if crop is not None else ''
+                    raw, styled = self._plain_and_rows(
+                        self.ocr_img(np.ascontiguousarray(rot_px(crop, rel))) if crop is not None else '')
                     self._assign_multiline(blk, raw)
+                if styled:
+                    blk.attach_line_styles(styled)
             except ModuleRunError:
                 raise
             except Exception as e:

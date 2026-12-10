@@ -19,6 +19,7 @@ from pdftranslator.utils.shared import (BOTTOMBAR_HEIGHT, LEFTBAR_WIDTH, LEFTBTN
 
 from .custom_widget import Widget
 from .misc import themed_icon_path
+from .module_menu import ModuleMenuButton
 
 try:
     from .framelesswindow import FramelessMoveResize
@@ -292,24 +293,35 @@ class TitleBar(Widget):
         self.titleLabel.setText(title)
 
 
+STEP_OF = {'textdetector': 'enable_detect', 'ocr': 'enable_ocr', 'inpainter': 'enable_inpaint',
+           'translator': 'enable_translate'}
+
+
 class ModuleSelector(Widget):
-    """Bottom-bar module selector: name + combobox + params button (BT
-    ``ModuleSelectionWidget``)."""
+    """Bottom-bar module selector: step toggle (icon) + combobox + params button (BT
+    ``ModuleSelectionWidget``: clicking the icon turns the pipeline step on / off)."""
     changed = Signal(str, str)
     params_clicked = Signal(str)
+    step_toggled = Signal(str, bool)
+    languages_changed = Signal()
 
     def __init__(self, module_type: str, title: str, icon: str, parent=None):
         super().__init__(parent)
         self.module_type = module_type
-        self.icon = QLabel()
-        self.icon.setPixmap(QIcon(themed_icon_path(icon)).pixmap(16, 16))
-        self.icon.setToolTip(title)
-        self.combo = QComboBox()
+        self.title = title
+        self.step_key = STEP_OF.get(module_type)
+        self.icon = QToolButton()
+        self.icon.setObjectName('ModuleStepToggle')
+        self.icon.setIcon(QIcon(themed_icon_path(icon)))
+        self.icon.setIconSize(QSize(16, 16))
+        self.icon.setAutoRaise(True)
+        self.icon.setCheckable(self.step_key is not None)
+        self.icon.clicked.connect(self._toggle_step)
+        # BT-style picker: modules, LLM providers / models, translator languages
+        self.combo = ModuleMenuButton(module_type)
         self.combo.setObjectName('ModuleSelectorCombo')
-        self.combo.setToolTip(title)
-        self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        for k in valid_module_keys(module_type):
-            self.combo.addItem(k, k)
+        self.combo.changed.connect(lambda t, k: self.changed.emit(t, k))
+        self.combo.languages_changed.connect(self.languages_changed.emit)
         self.params = QToolButton()
         self.params.setText('⚙')
         self.params.setToolTip(self.tr('{} settings').format(title))
@@ -320,23 +332,47 @@ class ModuleSelector(Widget):
         h.addWidget(self.icon)
         h.addWidget(self.combo)
         h.addWidget(self.params)
-        self.combo.currentIndexChanged.connect(self._on_changed)
         self.sync()
 
     def sync(self) -> None:
-        self.combo.blockSignals(True)
-        self.combo.setCurrentIndex(max(0, self.combo.findData(pcfg.module.get_selected(self.module_type))))
-        self.combo.blockSignals(False)
+        self.combo.sync()
+        on = bool(getattr(pcfg.module, self.step_key)) if self.step_key else True
+        self.icon.setChecked(on)
+        self.combo.setEnabled(on)
+        self.icon.setToolTip(self.tr('{}: {} (click to turn the step {})').format(
+            self.title, self.tr('on') if on else self.tr('Disabled'), self.tr('off') if on else self.tr('on'))
+            if self.step_key else self.title)
 
-    def _on_changed(self, _i) -> None:
-        key = self.combo.currentData()
-        setattr(pcfg.module, self.module_type, key)
-        self.changed.emit(self.module_type, key)
+    def _toggle_step(self) -> None:
+        if not self.step_key:
+            return
+        on = self.icon.isChecked()
+        setattr(pcfg.module, self.step_key, on)
+        self.sync()
+        self.step_toggled.emit(self.module_type, on)
+
+
+
+def _toggle_btn(text: str, tip: str, checked: bool, icon: str = '') -> QToolButton:
+    b = QToolButton()
+    b.setObjectName('BottomBarToggle')
+    b.setCheckable(True)
+    b.setChecked(checked)
+    b.setToolTip(tip)
+    if icon:
+        b.setIcon(QIcon(themed_icon_path(icon)))
+        b.setIconSize(QSize(18, 18))
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    b.setText(text)
+    b.setAutoRaise(True)
+    return b
 
 
 class BottomBar(Widget):
     textblock_mode_changed = Signal(bool)
     stop_clicked = Signal()
+    layers_changed = Signal()             # show boxes / translation / inpaint / mask toggled
+    show_boxes_changed = Signal(bool)
 
     def __init__(self, mainwindow, *args, **kwargs) -> None:
         super().__init__(mainwindow, *args, **kwargs)
@@ -358,10 +394,23 @@ class BottomBar(Widget):
         self.stopBtn.hide()
         self.stopBtn.clicked.connect(self.stop_clicked.emit)
         self.zoomLabel = QLabel('100%')
-        self.textblockChecker = QCheckBox()
+        # view layers (BT: text blocks / inpaint / mask toggles at the bottom right)
+        self.showTransBtn = _toggle_btn(self.tr('Translation'), self.tr('Show the translations on the page (live preview)'),
+                                        True, 'bottombar_translate.svg')
+        self.showInpaintBtn = _toggle_btn(self.tr('Inpaint'), self.tr('Show the inpainted images'), True,
+                                          'drawingtools_inpaint.svg')
+        self.showMaskBtn = _toggle_btn(self.tr('Mask'), self.tr('Show the text masks used for inpainting (red)'),
+                                       False, 'text-effect-alpha-mask.svg')
+        self.textblockChecker = QCheckBox()   # BT's text-block toggle: box borders on / off
         self.textblockChecker.setObjectName('TextblockChecker')
-        self.textblockChecker.setToolTip(self.tr('Text-box mode: drag on the page to add a box'))
-        self.textblockChecker.clicked.connect(lambda: self.textblock_mode_changed.emit(self.textblockChecker.isChecked()))
+        self.textblockChecker.setChecked(True)
+        self.textblockChecker.setToolTip(self.tr('Show text box borders (Ctrl+B)'))
+        self.textblockChecker.toggled.connect(self.show_boxes_changed.emit)
+        self.drawBoxBtn = _toggle_btn('', self.tr('Box drawing mode: drag on the page to add a text box'), False,
+                                      'drawingtools_shape.svg')
+        self.drawBoxBtn.toggled.connect(self.textblock_mode_changed.emit)
+        for b in (self.showTransBtn, self.showInpaintBtn, self.showMaskBtn):
+            b.toggled.connect(lambda _=False: self.layers_changed.emit())
 
         h = QHBoxLayout(self)
         for s in self.selectors.values():
@@ -371,7 +420,8 @@ class BottomBar(Widget):
         h.addWidget(self.progress)
         h.addWidget(self.stopBtn)
         h.addWidget(self.zoomLabel)
-        h.addWidget(self.textblockChecker)
+        for w in (self.showTransBtn, self.showInpaintBtn, self.showMaskBtn, self.drawBoxBtn, self.textblockChecker):
+            h.addWidget(w)
         h.setContentsMargins(LEFTBAR_WIDTH + 8, 0, 10, WINDOW_BORDER_WIDTH)
 
     def sync(self) -> None:

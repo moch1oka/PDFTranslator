@@ -24,7 +24,8 @@ class PdfTextLayerDetector(TextDetectorBase):
         page = proj.doc.page(page_idx)
         images = proj.doc.images(page_idx)
         blocks = blocks_from_text_layer(page, page_idx, images, self.name,
-                                        float(self.get_param_value('default_line_spacing')))
+                                        float(self.get_param_value('default_line_spacing')),
+                                        text_dict=proj.text_dict(page_idx))
         if not self.get_param_value('include_hidden'):
             blocks = [b for b in blocks if b.source != 'pdf_hidden']
         return DetectResult(blocks=blocks)

@@ -3132,3 +3132,36 @@ QWidget#suggestion_popup QScrollBar::sub-page:horizontal {
     width: 0px;
     background: transparent;
 }
+
+/* bottom bar: step toggles + view-layer toggles, flat (no shadow) */
+QToolButton#ModuleStepToggle,
+QToolButton#BottomBarToggle {
+    border: none;
+    border-radius: 5px;
+    padding: 2px 4px;
+    background-color: transparent;
+    color: @qwidgetForegroundColor;
+}
+QToolButton#ModuleStepToggle:hover,
+QToolButton#BottomBarToggle:hover {
+    background-color: rgba(30, 147, 229, 14%);
+}
+QToolButton#ModuleStepToggle:checked,
+QToolButton#BottomBarToggle:checked {
+    background-color: rgba(30, 147, 229, 22%);
+}
+QToolButton#ModuleStepToggle:!checked {
+    background-color: transparent;
+}
+QComboBox#ModuleSelectorCombo {
+    border: none;
+    border-radius: 5px;
+    padding: 1px 6px;
+    background-color: transparent;
+}
+QComboBox#ModuleSelectorCombo:hover {
+    background-color: rgba(30, 147, 229, 14%);
+}
+QComboBox#ModuleSelectorCombo:disabled {
+    color: @borderColor;
+}

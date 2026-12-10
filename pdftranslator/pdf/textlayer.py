@@ -415,9 +415,11 @@ def _drop_lead_noise(spans: List[dict]) -> List[dict]:
     return spans[lead[k]:] if nxt.isalnum() or nxt in '\'"‘“(' else spans
 
 
-def extract_lines(page: fitz.Page, images: Sequence[ImageInfo] = ()) -> List[RawLine]:
+def extract_lines(page: fitz.Page, images: Sequence[ImageInfo] = (), text_dict: Optional[dict] = None) -> List[RawLine]:
+    """``text_dict``: the page's ``get_text('dict')`` from the PDF cache (pdf/cache.py), read
+    from the page when None."""
     flags = fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_MEDIABOX_CLIP
-    d = page.get_text('dict', flags=flags)
+    d = text_dict if text_dict is not None else page.get_text('dict', flags=flags)
     out: List[RawLine] = []
     bullet_cols: List[Tuple[float, float]] = []   # (bullet x0, text x0) of rows with a bullet
     ur = (page.rect * page.derotation_matrix).normalize()
@@ -1165,12 +1167,13 @@ def blocks_from_text_layer(page: fitz.Page, page_idx: int, images: Sequence[Imag
                            default_line_spacing: float = 1.15,
                            layout_boxes: Optional[List[List[float]]] = None,
                            figure_regions: Optional[List[List[float]]] = None,
-                           table_regions: Optional[List[List[float]]] = None) -> List[PdfTextBlock]:
+                           table_regions: Optional[List[List[float]]] = None,
+                           text_dict: Optional[dict] = None) -> List[PdfTextBlock]:
     """Build blocks; with ``layout_boxes`` (e.g. MinerU paragraphs) lines are assigned to the box
     containing their centre first. Lines in ``figure_regions`` (MinerU figures / tables) are
     labels, not paragraphs (``split_labels``); in ``table_regions`` every line is a cell.
-    The rest is grouped heuristically."""
-    lines = extract_lines(page, images)
+    The rest is grouped heuristically. ``text_dict``: cached text layer (pdf/cache.py)."""
+    lines = extract_lines(page, images, text_dict)
     blocks: List[PdfTextBlock] = []
     if layout_boxes:
         layout_boxes = absorb_orphan_lines(lines, layout_boxes)

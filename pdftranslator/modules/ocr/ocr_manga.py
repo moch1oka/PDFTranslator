@@ -1,0 +1,79 @@
+# Ported from BallonsTranslator (GPL-3.0) modules/ocr/ocr_manga.py.
+# modified from https://github.com/kha-white/manga-ocr/blob/master/manga_ocr/ocr.py
+import re
+import jaconv
+from transformers import AutoImageProcessor, AutoTokenizer, VisionEncoderDecoderModel
+import numpy as np
+import torch
+from typing import List
+
+from .base import OCRBase, register_OCR, DEFAULT_DEVICE, DEVICE_SELECTOR, TextBlock
+
+import os.path as osp
+from pdftranslator.utils.shared import PROGRAM_PATH
+MANGA_OCR_PATH = osp.join(PROGRAM_PATH, 'data/models/manga-ocr-base')
+class MangaOcr:
+    def __init__(self, pretrained_model_name_or_path: str = MANGA_OCR_PATH, device: str = 'cpu') -> None:
+        # Transformers 5 reserves AutoFeatureExtractor for non-image inputs.
+        self.image_processor = AutoImageProcessor.from_pretrained(pretrained_model_name_or_path, use_fast=False)
+        self.tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path)
+        self.model = VisionEncoderDecoderModel.from_pretrained(pretrained_model_name_or_path)
+        self.to(device)
+        
+    def to(self, device: str) -> None:
+        self.model.to(device)
+
+    @torch.no_grad()
+    def __call__(self, img: np.ndarray) -> str:
+        x = self.image_processor(img, return_tensors="pt").pixel_values.squeeze()
+        x = self.model.generate(x[None].to(self.model.device))[0].cpu()
+        x = self.tokenizer.decode(x, skip_special_tokens=True)
+        x = post_process(x)
+        return x
+
+
+def post_process(text):
+    text = ''.join(text.split())
+    text = text.replace('…', '...')
+    text = re.sub('[・.]{2,}', lambda x: (x.end() - x.start()) * '.', text)
+    text = jaconv.h2z(text, ascii=True, digit=True)
+
+    return text
+
+
+@register_OCR('manga_ocr')
+class MangaOCR(OCRBase):
+    dependencies = ['torch', 'transformers>=4.57.6,<6', 'jaconv', 'fugashi', 'unidic-lite']
+
+    params = {
+        'device': DEVICE_SELECTOR()
+    }
+    device = DEFAULT_DEVICE
+
+    download_file_list = [{
+        'url': 'https://huggingface.co/kha-white/manga-ocr-base/resolve/main/',
+        'files': ['pytorch_model.bin', 'config.json', 'preprocessor_config.json', 'README.md', 'special_tokens_map.json', 'tokenizer_config.json', 'vocab.txt'],
+        'sha256_pre_calculated': ['c63e0bb5b3ff798c5991de18a8e0956c7ee6d1563aca6729029815eda6f5c2eb', None, None, None, None, None, None],
+        'save_dir': 'data/models/manga-ocr-base',
+        'concatenate_url_filename': 1,
+    }]
+    _load_model_keys = {'model'}
+    download_on_load = True
+
+    def __init__(self, **params) -> None:
+        super().__init__(**params)
+        self.device = self.params['device']['value']
+        self.model: MangaOCR = None
+
+    def _load_model(self):
+        if self.model is None:
+            self.model = MangaOcr(device=self.device)
+
+    def ocr_img(self, img: np.ndarray, **kwargs) -> str:
+        return self.model(img)
+
+    def updateParam(self, param_key: str, param_content):
+        super().updateParam(param_key, param_content)
+        device = self.params['device']['value']
+        if self.device != device and self.model is not None:
+            self.model.to(device)

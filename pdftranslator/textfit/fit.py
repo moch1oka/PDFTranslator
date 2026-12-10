@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from pdftranslator.utils.textblock import PdfTextBlock, intersection_area
 
 from .layout import LayoutResult, layout_block
-from .metrics import FontNotFound, TextMeasure, resolve_font_path
+from .metrics import FontNotFound, TextMeasure, resolve_font_path, variant_font_path
 from .pitch import min_line_spacing
 
 EPS = 0.01
@@ -68,14 +68,38 @@ def block_font_path(blk: PdfTextBlock, default_font_path: str) -> str:
     return resolve_font_path(blk.font_file, default_font_path, blk.bold, blk.italic)
 
 
+def block_font_for(blk: PdfTextBlock, default_font_path: str):
+    """``style -> font file`` for inline-styled text of ``blk``: the block's own font for its
+    own style, the bold / italic file of the same family for the rest."""
+    base = block_font_path(blk, default_font_path)
+
+    def font_for(st) -> str:
+        b, i = blk.bold or st.bold, blk.italic or st.italic
+        if (b, i) == (bool(blk.bold), bool(blk.italic)):
+            return base
+        return variant_font_path(resolve_font_path(blk.font_file, default_font_path, False, False), b, i)
+    return font_for
+
+
+def styled_spans(blk: PdfTextBlock):
+    """Spans of a markdown translation that has inline styles, else None (plain layout)."""
+    if blk.markup != 'md' or not blk.translation:
+        return None
+    from pdftranslator.utils.richtext import has_styles
+    sp = blk.translation_spans()
+    return sp if has_styles(sp) else None
+
+
 def layout_for_block(blk: PdfTextBlock, default_font_path: str = '', box: Optional[Sequence[float]] = None,
                      line_spacing: Optional[float] = None, letter_spacing: Optional[float] = None) -> LayoutResult:
+    spans = styled_spans(blk) if blk.direction == 'h' else None
     return layout_block(
-        blk.translation, box if box is not None else blk.xyxy,
+        blk.plain_translation, box if box is not None else blk.xyxy,
         align=blk.align, size=blk.font_size,
         line_spacing=blk.line_spacing if line_spacing is None else line_spacing,
         letter_spacing=blk.letter_spacing if letter_spacing is None else letter_spacing,
-        direction=blk.direction, font_path=block_font_path(blk, default_font_path))
+        direction=blk.direction, font_path=block_font_path(blk, default_font_path),
+        spans=spans, font_for=block_font_for(blk, default_font_path) if spans else None)
 
 
 def _split_side_overlaps(blocks: List[PdfTextBlock], rects: Dict[str, Rect], fixed: set) -> None:
@@ -695,7 +719,7 @@ def fit_block(blk: PdfTextBlock, geom: _PageGeom, opts: FitOptions) -> str:
     # ......"): it runs on along the dotted line, as an answer is written on it, rather than
     # wrapping over the next item
     if not vertical and geom.one_line.get(blk.id) and '\n' not in blk.translation:
-        w = TextMeasure(font_path, blk.font_size).width(blk.translation) + 0.5
+        w = TextMeasure(font_path, blk.font_size).width(blk.plain_translation) + 0.5
         o = orig_box
         cand = [o[0], o[1], o[0] + w, o[3]]
         # (OCR boxes of consecutive rows touch: a sliver is no hit)
@@ -784,7 +808,7 @@ def _reflow_word_rows(blocks: List[PdfTextBlock], geom: _PageGeom, opts: FitOpti
     vertical_ok = lambda b: b.direction == 'h' and not b.angle and geom.one_line.get(b.id)
     cands = [b for b in blocks if vertical_ok(b) and not b.locked and b.translation.strip()
              and (b.fit_state != 'manual' or opts.refit_manual) and (only_ids is None or b.id in only_ids)
-             and len(b.translation.split()) <= 3 and len(' '.join(b.text).split()) <= 2
+             and len(b.plain_translation.split()) <= 3 and len(' '.join(b.text).split()) <= 2
              and not _LEADER.search(b.translation)]
     used = set()
     for b in sorted(cands, key=lambda b: geom.rects[b.id][0]):
@@ -822,7 +846,7 @@ def _reflow_word_rows(blocks: List[PdfTextBlock], geom: _PageGeom, opts: FitOpti
                     and 0 < abs(r[1] - rs[0][1]) <= 2.5 * h]
             if sum(any(abs(r[0] - q[0]) <= 2.0 for r in near) for q in rs[1:]) >= 2:
                 continue
-            ws = [TextMeasure(block_font_path(c, opts.default_font_path), c.font_size).width(c.translation)
+            ws = [TextMeasure(block_font_path(c, opts.default_font_path), c.font_size).width(c.plain_translation)
                   for c in run]
             if all(w <= r[2] - r[0] + EPS for w, r in zip(ws, rs)):
                 continue
@@ -871,7 +895,7 @@ def _fit_page_frame(blocks: List[PdfTextBlock], images: List[Dict], opts: FitOpt
             font_path = block_font_path(blk, opts.default_font_path)
         except FontNotFound:
             raise
-        missing = TextMeasure(font_path, blk.font_size).missing_glyphs(blk.translation)
+        missing = TextMeasure(font_path, blk.font_size).missing_glyphs(blk.plain_translation)
         spacing_backup = (blk.line_spacing, blk.letter_spacing)
         state = fit_block(blk, geom, opts)
         if state == 'fitted':

@@ -6,7 +6,7 @@ import os
 import os.path as osp
 import sys
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pymupdf as fitz
 
@@ -52,6 +52,57 @@ def resolve_font_path(font_file: Optional[str] = None, default_font_path: str = 
     if bundled:
         return bundled[0]
     raise FontNotFound('No usable font found: set "default_font_path" (e.g. Times New Roman) in the settings.')
+
+
+_VARIANT_SUFFIX = {
+    1: ('bd', 'b', '-bold', 'bold', '_bold', ' bold', '-bd'),
+    2: ('i', '-italic', 'italic', '_italic', ' italic', '-oblique', 'oblique', '-it', 'it'),
+    3: ('bi', 'z', '-bolditalic', 'bolditalic', '_bolditalic', ' bold italic', '-boldoblique', '-boldit', 'bdit'),
+}
+_STRIP_SUFFIX = ('-regular', '_regular', ' regular', 'regular', '-roman', '-book', '-normal')
+_VARIANT_CACHE: Dict[Tuple[str, int], str] = {}
+
+
+def variant_font_path(path: str, bold: bool, italic: bool) -> str:
+    """The bold / italic / bold-italic file of the family of ``path`` (Times New Roman row of
+    the candidates, else a file next to it named like ``<stem>bd``, ``<stem>-Bold``,
+    ``<stem>-Italic``...); ``path`` itself when there is none.
+
+    >>> fam = _FAMILY_CANDIDATES[0]
+    >>> variant_font_path(fam[0], True, False) == fam[1] or not osp.isfile(fam[1])
+    True
+    """
+    idx = _style_index(bold, italic)
+    if not idx or not path:
+        return path
+    key = (osp.normcase(osp.abspath(path)), idx)
+    if key in _VARIANT_CACHE:
+        return _VARIANT_CACHE[key]
+    found = path
+    for fam in _FAMILY_CANDIDATES:
+        if any(osp.normcase(osp.abspath(p)) == key[0] for p in fam):
+            found = fam[idx] if osp.isfile(fam[idx]) else path
+            break
+    else:
+        d, base = osp.split(path)
+        stem, _ = osp.splitext(base)
+        low = stem.lower()
+        for s in _STRIP_SUFFIX:
+            if low.endswith(s):
+                low = low[:-len(s)]
+                break
+        try:
+            files = {osp.splitext(f)[0].lower(): f for f in os.listdir(d or '.')
+                     if f.lower().endswith(('.ttf', '.otf', '.ttc'))}
+        except OSError:
+            files = {}
+        for suf in _VARIANT_SUFFIX[idx]:
+            f = files.get(low + suf)
+            if f:
+                found = osp.join(d, f)
+                break
+    _VARIANT_CACHE[key] = found
+    return found
 
 
 class FontCache:

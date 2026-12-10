@@ -146,3 +146,33 @@ LLM_PARAMS = {
     'api_key': {'type': 'secret', 'value': '', 'display_name': 'API key'},
     'model': {'type': 'editor', 'value': '', 'display_name': 'Model'},
 }
+
+
+def make_client(provider: str, model: str = '', api_url: str = '', api_key: str = '', kind: str = 'text',
+                timeout: float = 180, max_retries: int = 3, temperature: Optional[float] = 0.2, proxy: str = ''):
+    """Client for a module's provider choice (utils/llm_profiles.py): ``Custom`` uses the
+    module's own ``api_url`` / ``api_key``; a named provider its shared profile; ``Codex``
+    the ChatGPT sign-in. An empty ``model`` falls back to the provider's default.
+
+    >>> c = make_client('Custom', 'm', 'http://x/v1', 'k'); (type(c).__name__, c.api_url, c.model)
+    ('LLMClient', 'http://x/v1', 'm')
+    >>> c = make_client('Ollama'); (c.api_url, c.model)
+    ('http://localhost:11434/v1', 'qwen2.5')
+    """
+    from pdftranslator.utils.llm_profiles import CODEX, CUSTOM, PROVIDER_DEFAULTS, models_for, profile
+    provider = provider or CUSTOM
+    if provider != CUSTOM and provider in PROVIDER_DEFAULTS:
+        p = profile(provider)
+        if not model:
+            opts = models_for(provider, kind)
+            model = (p['image_model'] if kind == 'image' else p['model']) or (opts[0] if opts else '')
+        if provider == CODEX:
+            from .codex import CodexClient
+            return CodexClient(model, timeout=max(timeout, 300), max_retries=max_retries, proxy=proxy)
+        api_url, api_key = p['base_url'], p['api_key']
+    return LLMClient(api_url, api_key, model, timeout=timeout, max_retries=max_retries,
+                     temperature=temperature, proxy=proxy)
+
+
+PROVIDER_PARAM_DOC = ('Custom: the API URL / key below. Other providers use the key and URL set once in '
+                      'Settings > LLM providers (Codex: ChatGPT sign-in).')

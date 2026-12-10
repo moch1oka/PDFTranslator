@@ -9,8 +9,8 @@ import os.path as osp
 from typing import Dict, List, Optional
 
 from qtpy.QtCore import Qt, QTimer, QUrl
-from qtpy.QtGui import QDesktopServices, QGuiApplication, QIcon, QUndoCommand, QUndoStack
-from qtpy.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QMessageBox, QSplitter,
+from qtpy.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap, QUndoCommand, QUndoStack
+from qtpy.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout, QInputDialog, QMessageBox, QSplitter,
                             QVBoxLayout, QWidget)
 
 from pdftranslator.modules import merge_module_config
@@ -57,6 +57,9 @@ class PageStateCommand(QUndoCommand):
         self.win.restore_page_state(self.page_idx, self.before)
 
 
+PREVIEW_MIN_RATIO = 0.6   # share of the splitter width the page preview keeps
+
+
 class MainWindow(_BASE):
     def __init__(self, app: QApplication, open_path: str = '') -> None:
         super().__init__()
@@ -77,6 +80,10 @@ class MainWindow(_BASE):
         self.setAcceptDrops(True)
         if open_path and osp.isfile(open_path):
             QTimer.singleShot(0, lambda: self.open_pdf(open_path))
+        elif pcfg.reopen_last_project and pcfg.recent_proj_list and osp.isfile(pcfg.recent_proj_list[0]):
+            QTimer.singleShot(0, lambda: self.open_pdf(pcfg.recent_proj_list[0]))
+        if pcfg.update.check_on_startup and not os.environ.get('PDFTRANS_NO_UPDATE_CHECK'):
+            QTimer.singleShot(3000, self._startup_update_check)
 
     # ---- setup -----------------------------------------------------------------
     def resetStyleSheet(self) -> None:
@@ -101,12 +108,25 @@ class MainWindow(_BASE):
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setObjectName('ComicTransSplitter')
         self.splitter.setHandleWidth(5)
+        # the text panel scrolls instead of claiming its full minimum width (long labels):
+        # the page preview keeps at least PREVIEW_MIN_RATIO of the width
+        from qtpy.QtWidgets import QFrame, QScrollArea
+        self.textScroll = QScrollArea()
+        self.textScroll.setWidget(self.textPanel)
+        self.textScroll.setWidgetResizable(True)
+        self.textScroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.textScroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.textScroll.setMinimumWidth(220)
+        self.canvas.view.setMinimumWidth(320)
         self.splitter.addWidget(self.pageList)
         self.splitter.addWidget(self.canvas.view)
-        self.splitter.addWidget(self.textPanel)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 10)
-        self.splitter.setStretchFactor(2, 2)
+        self.splitter.addWidget(self.textScroll)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(2, 0)
+        for k in range(3):
+            self.splitter.setCollapsible(k, k != 1)
+        self.splitter.splitterMoved.connect(lambda *_: self._balance_splitter())
 
         h = QHBoxLayout()
         h.addWidget(self.leftBar)
@@ -159,10 +179,25 @@ class MainWindow(_BASE):
             s.changed.connect(self.on_module_changed)
             s.params_clicked.connect(self.configPanel.show_module)
         self.configPanel.module_changed.connect(lambda *_: self.bottomBar.sync())
-        self.bottomBar.textblock_mode_changed.connect(self.on_textblock_mode)
+        self.configPanel.theme_changed.connect(self.on_theme_from_settings)
+        self.configPanel.free_vram_requested.connect(self.on_free_vram)
+        self.configPanel.cache_dir_changed.connect(self.on_cache_dir_changed)
+        self.configPanel.check_update_requested.connect(self.on_check_update)
+        for s in self.bottomBar.selectors.values():
+            s.languages_changed.connect(lambda: (self.configPanel.sync(), pcfg.save()))
+        bb = self.bottomBar
+        bb.textblock_mode_changed.connect(self.on_textblock_mode)
+        bb.show_boxes_changed.connect(tb.showBoxesAction.setChecked)
+        tb.showBoxesAction.toggled.connect(bb.textblockChecker.setChecked)
+        bb.layers_changed.connect(self.on_layers_changed)
+        for s in bb.selectors.values():
+            s.step_toggled.connect(lambda *_: pcfg.save())
         self.bottomBar.stop_clicked.connect(self.mm.stop_all)
 
         self.pageList.page_selected.connect(self.go_to_page)
+        self.pageList.run_page_requested.connect(lambda i: self.on_run_clicked((i, i)))
+        self.pageList.remove_page_requested.connect(self.on_remove_page)
+        self.pageList.restore_page_requested.connect(lambda i: self.set_page_removed(i, False))
         self.canvas.block_selected.connect(self.on_block_selected)
         self.canvas.block_geometry_edited.connect(self.on_block_geometry)
         self.canvas.new_block_drawn.connect(self.on_new_block)
@@ -178,6 +213,10 @@ class MainWindow(_BASE):
         self.undo.cleanChanged.connect(lambda clean: self.set_dirty(not clean))
 
     def setupThreads(self) -> None:
+        from .cache_thread import CacheThread
+        self.cacheThread = CacheThread(self)
+        self.cacheThread.page_ready.connect(self.on_cache_page_ready)
+        self.cacheThread.failed.connect(lambda m: LOGGER.warning(f'PDF cache: {m}'))
         rt = self.mm.run_thread
         rt.progress.connect(self.on_pipeline_progress)
         rt.page_finished.connect(self.on_pipeline_page_done)
@@ -206,7 +245,8 @@ class MainWindow(_BASE):
         if not self.maybe_save():
             return
         try:
-            proj = ProjPdfTrans().load(path, pcfg.pdf.raster_dpi)
+            proj = ProjPdfTrans().load(path, pcfg.pdf.raster_dpi, use_cache=pcfg.cache.enabled,
+                                       cache_root=pcfg.cache.dir or None)
         except Exception as e:
             LOGGER.exception('open failed')
             QMessageBox.critical(self, 'PDF Translator', self.tr('Cannot open {}:\n{}').format(path, e))
@@ -224,14 +264,18 @@ class MainWindow(_BASE):
         self.leftBar.set_recent(pcfg.recent_proj_list)
         pcfg.save()
         self.titleBar.setTitleContent(proj_name=osp.basename(path))
-        self.pageList.load(path, proj.page_count)
+        start = min(max(0, proj.current_page), proj.page_count - 1)
+        self.pageList.load(path, proj.page_count, proj.cache)
+        self.configPanel.general.keep_dirs = [proj.cache.dir] if proj.cache is not None else []
+        self.cacheThread.start_for(proj.cache, first=[start] + list(range(start + 1, min(proj.page_count, start + 6))),
+                                   workers=pcfg.cache.workers)
         self.cur_page = -1
-        self.go_to_page(min(max(0, proj.current_page), proj.page_count - 1))
+        self.go_to_page(start)
         self.refresh_page_list()
         QTimer.singleShot(0, self.canvas.view.fit_width)
         if proj.sha_mismatch:
             QMessageBox.warning(self, 'PDF Translator', self.tr(
-                'The PDF changed since this project was saved (sha256 differs). Boxes may not match the pages.'))
+                'The PDF changed since this project was saved. Boxes may not match the pages.'))
 
     def save_project(self) -> bool:
         if not self.has_project():
@@ -294,12 +338,34 @@ class MainWindow(_BASE):
                 with self.proj.lock:
                     arr = render_page_preview(self.proj, i, dpi, pcfg.pdf.default_font_path)
             else:
-                arr = self.proj.doc.render_page(i, dpi)
-            pm = ndarray2pixmap(arr)
+                from .cache_thread import cached_page_path
+                jpg = cached_page_path(self.proj, i)
+                pm = QPixmap(jpg) if jpg else None
+                arr = None if pm is not None and not pm.isNull() else self.proj.doc.render_page(i, dpi)
+            if arr is not None:
+                pm = ndarray2pixmap(arr)
             if len(self._pixmap_cache) > 12:
                 self._pixmap_cache.pop(next(iter(self._pixmap_cache)))
             self._pixmap_cache[key] = pm
         return pm
+
+    def rebuild_layers(self) -> None:
+        """Live preview layers (inpainted images, masks, translations) of the current page;
+        hidden while the real PDF render is shown."""
+        lay = self.canvas.layers
+        if not self.has_project() or self.view_translated:
+            lay.clear()
+            return
+        i = self.cur_page
+        key = ('img', i)
+        img = self._pixmap_cache.get(key)
+        if img is None:
+            pm = self._pixmap_cache.get((i, False))
+            img = pm.toImage() if pm is not None else None
+            if img is not None:
+                self._pixmap_cache[key] = img
+        with self.proj.lock:
+            lay.rebuild(self.proj, i, img, self.proj.page(i).raster_dpi, pcfg.pdf.default_font_path)
 
     def invalidate_preview(self, i: int) -> None:
         self._pixmap_cache.pop((i, True), None)
@@ -323,6 +389,7 @@ class MainWindow(_BASE):
         finally:
             QApplication.restoreOverrideCursor()
         self.canvas.set_blocks(page.blocks, keep_selection=False)
+        self.rebuild_layers()
         self.pageList.set_current(i)
         self.titleBar.setTitleContent(page_name=self.tr('Page {}/{}').format(i + 1, self.proj.page_count))
 
@@ -334,11 +401,42 @@ class MainWindow(_BASE):
             self.invalidate_preview(self.cur_page)
             self.canvas.set_page(self.page_pixmap(self.cur_page), page.raster_dpi, page.size_pt, page.rotation)
         self.canvas.set_blocks(page.blocks, keep_selection=keep_selection)
+        self.rebuild_layers()
         self.refresh_page_list([self.cur_page])
+
+    def on_remove_page(self, i: int) -> None:
+        """Page list > Remove page: confirm (unless "don't ask again" was ticked), then leave
+        the page out of the pipeline and the output PDF. The source PDF is not changed."""
+        if not self.has_project():
+            return
+        if not pcfg.dont_ask.get('remove_page'):
+            box = QMessageBox(QMessageBox.Icon.Question, self.tr('Remove page'),
+                              self.tr('Remove page {} from the translation?\n\nIt will not be translated and is left '
+                                      'out of the output PDF. The original PDF is not changed; right click the page '
+                                      'and choose Restore page to bring it back.').format(i + 1),
+                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+            cb = QCheckBox(self.tr("Don't ask again"))
+            box.setCheckBox(cb)
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return
+            if cb.isChecked():
+                pcfg.dont_ask['remove_page'] = True
+                pcfg.save()
+        self.set_page_removed(i, True)
+
+    def set_page_removed(self, i: int, removed: bool) -> None:
+        if not self.has_project():
+            return
+        self.proj.set_removed(i, removed)
+        self.pageList.set_removed(i, removed)
+        self.refresh_page_list([i])
+        self.set_dirty(True)
 
     def refresh_page_list(self, pages: Optional[List[int]] = None) -> None:
         for i in (pages if pages is not None else range(self.proj.page_count)):
             p = self.proj.page(i)
+            if pages is None:
+                self.pageList.set_removed(i, p.removed)
             self.pageList.set_page_status(i, len(p.blocks), sum(1 for b in p.blocks if b.caution), p.finish_code)
 
     def on_view_translated(self, on: bool) -> None:
@@ -347,10 +445,99 @@ class MainWindow(_BASE):
             self.invalidate_preview(self.cur_page)
             self.go_to_page(self.cur_page, force=True)
 
+    def _balance_splitter(self) -> None:
+        """Keep the page preview at >= PREVIEW_MIN_RATIO of the splitter (page list and text
+        panel give way), with or without an open PDF."""
+        sp = self.splitter
+        sizes = sp.sizes()
+        total = sum(sizes)
+        if total <= 0 or len(sizes) != 3:
+            return
+        need = int(total * PREVIEW_MIN_RATIO)
+        if sizes[1] >= need:
+            return
+        lack = need - sizes[1]
+        side = sizes[0] + sizes[2]
+        if side <= 0:
+            return
+        a = min(sizes[0], round(lack * sizes[0] / side))
+        b = min(sizes[2], lack - a)
+        sp.setSizes([sizes[0] - a, need, sizes[2] - b])
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self._balance_splitter)
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        QTimer.singleShot(0, self._balance_splitter)
+
+    def on_layers_changed(self) -> None:
+        bb = self.bottomBar
+        self.canvas.layers.set_visible(text=bb.showTransBtn.isChecked(), inpaint=bb.showInpaintBtn.isChecked(),
+                                       mask=bb.showMaskBtn.isChecked())
+
+    def on_cache_page_ready(self, i: int) -> None:
+        self.pageList.thumb_from_cache(i)
+
     def on_darkmode(self) -> None:
         pcfg.darkmode = self.titleBar.darkModeAction.isChecked()
         self.resetStyleSheet()
+        self.configPanel.general.sync_theme()
         pcfg.save()
+
+    def on_theme_from_settings(self) -> None:
+        self.titleBar.darkModeAction.setChecked(pcfg.darkmode)
+        self.resetStyleSheet()
+        pcfg.save()
+
+    def on_free_vram(self) -> None:
+        n = self.mm.free_vram()
+        msg = (self.tr('Stop the running task first.') if n < 0 else
+               self.tr('Unloaded {} model(s).').format(n) if n else self.tr('No model was loaded.'))
+        self.bottomBar.set_idle(msg)
+        QMessageBox.information(self.configPanel if self.configPanel.isVisible() else self, 'PDF Translator', msg)
+
+    def on_cache_dir_changed(self, old: str, new: str) -> None:
+        """Settings > General > Cache folder changed: move the existing caches there, and
+        reopen the open PDF so its inpainted images are found in the new place."""
+        from pdftranslator.pdf.cache import move_cache
+        reopen = self.proj.pdf_path if self.has_project() else ''
+        if reopen:
+            if self.mm.busy():
+                QMessageBox.information(self, 'PDF Translator', self.tr(
+                    'The cache folder changes when the running task is over and the PDF is opened again.'))
+                return
+            if self.dirty and self.maybe_save() is False:
+                return
+            self.cacheThread.stop()
+            self.cacheThread.wait(10000)
+        n = move_cache(old, new)
+        LOGGER.info(f'Cache folder {old} -> {new}: {n} PDF cache(s) moved')
+        if reopen:
+            self.set_dirty(False)
+            self.undo.setClean()
+            self.open_pdf(reopen)
+        self.configPanel.general.refresh_cache_size()
+
+    def on_check_update(self) -> None:
+        from .update_dialog import UpdateDialog
+        parent = self.configPanel if self.configPanel.isVisible() else self
+        dlg = UpdateDialog(parent)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _startup_update_check(self) -> None:
+        from pdftranslator.utils import updater
+        from .configpanel import run_bg
+
+        def done(info):
+            if isinstance(info, Exception) or not info.available or info.error:
+                return
+            self.bottomBar.set_idle(self.tr('Update available: {} (Settings > General > Check for updates)')
+                                    .format(info.latest))
+            self._update_info = info
+        run_bg(lambda: updater.check(pcfg.update.fork, pcfg.update.branch), done)
 
     def on_textblock_mode(self, on: bool) -> None:
         self.canvas.draw_mode = on
@@ -410,12 +597,18 @@ class MainWindow(_BASE):
 
     def on_apply_block(self, bid: str, changes: Dict) -> None:
         relayout = {'translation', 'font_size', 'line_spacing', 'letter_spacing', 'align', 'direction',
-                    'font_file', 'bold', 'italic'}
+                    'font_file', 'bold', 'italic', 'markup'}
 
         def fn(page):
             b = page.block_by_id(bid)
             if b is None:
                 return
+            if 'text' in changes:   # a line edited by hand loses its inline styles
+                for i, ln in enumerate(b.lines):
+                    old = b.text[i] if i < len(b.text) else None
+                    new = changes['text'][i] if i < len(changes['text']) else None
+                    if old != new:
+                        ln.styles = []
             for k, v in changes.items():
                 setattr(b, k, v)
             if 'text' in changes:
@@ -528,19 +721,35 @@ class MainWindow(_BASE):
         self.configPanel.sync()
         pcfg.save()
 
-    def on_run_clicked(self) -> None:
+    def on_run_clicked(self, page_range=None) -> None:
+        """Open the Run dialog; ``page_range`` (0-based, inclusive) presets the pages, e.g.
+        ``(i, i)`` from the page list's "Run only this page"."""
         if not self.has_project():
             self.on_open_dialog()
             return
         if self.mm.busy():
             return
         self.textPanel.emit_apply()
-        dlg = RunPipelineDialog(self.proj.page_count, self.cur_page, self)
+        dlg = RunPipelineDialog(self.proj.page_count, self.cur_page, self, proj=self.proj,
+                                page_range=page_range if isinstance(page_range, tuple) else None,
+                                open_module_settings=self._module_settings_modal)
         try:
             if dlg.exec() and dlg.result_opts is not None:
+                self.bottomBar.sync()
+                self.configPanel.sync()
                 self.start_pipeline(dlg.result_opts)
+            else:
+                self.bottomBar.sync()
         finally:
             dlg.deleteLater()
+
+    def _module_settings_modal(self, module_type: str) -> None:
+        """Module settings opened from a modal dialog (the Run dialog): run the panel modal
+        on top of it, then give it back its normal non-modal behaviour."""
+        p = self.configPanel
+        p.show_module(module_type)
+        p.exec()
+        p.setModal(False)
 
     def start_pipeline(self, opts: RunOptions) -> None:
         # snapshot the pages so the whole run is one undo step per page
@@ -660,5 +869,6 @@ class MainWindow(_BASE):
             e.ignore()
             return
         self.pageList.shutdown()
+        self.cacheThread.stop()
         pcfg.save()
         super().closeEvent(e)
