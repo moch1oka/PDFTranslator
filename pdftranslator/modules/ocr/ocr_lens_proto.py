@@ -27,6 +27,9 @@ except ImportError:
             "Make sure lens_betterproto.py exists."
         ) from None
 
+from ..exceptions import ModuleRunError
+from .cloud_common import SessionPool, Spacing, cloud_lang, post_with_retry
+
 try:
     from .base import register_OCR, OCRBase, TextBlock
 except ImportError:
@@ -120,6 +123,39 @@ def _pil_image_to_bytes(
     return image_bytes_io.getvalue()
 
 
+# a mark Lens spells out as a word: "HÀ NỘI - 2025" came back "H hat A N hat QI - 2025"
+_GLYPH_WORD = re.compile(r"(?<![^\W\d_])hat(?![^\W\d_])")
+
+
+def spelled_marks(text: str, lang: str) -> bool:
+    """Lens named a diacritic instead of reading it ("hat" for a circumflex). Not in English,
+    where "hat" is a word.
+
+    >>> spelled_marks('H hat A N hat QI - 2025', 'vi'), spelled_marks('HÀ NỘI', 'vi')
+    (True, False)
+    >>> spelled_marks('a hat', 'en'), spelled_marks('chát, hạt', 'vi')
+    (False, False)
+    """
+    return not (lang or '').lower().startswith('en') and bool(_GLYPH_WORD.search(text or ''))
+
+
+def pad_crop(img: np.ndarray) -> np.ndarray:
+    """A margin of a quarter of the height around the crop, in the background colour (median of
+    the crop's border; repeating the edge smears glyph slivers into letters). With it Lens reads
+    the line above right; it is not sent every time: on whole books it read other lines worse
+    and picked up bullets and margin marks at the crop's ends.
+
+    >>> pad_crop(np.full((40, 100, 3), 255, np.uint8)).shape
+    (60, 120, 3)
+    """
+    p = max(4, img.shape[0] // 4)
+    edge = np.concatenate([img[0], img[-1], img[:, 0], img[:, -1]]).reshape(-1, *img.shape[2:])
+    out = np.empty((img.shape[0] + 2 * p, img.shape[1] + 2 * p) + img.shape[2:], img.dtype)
+    out[...] = np.median(edge, axis=0).astype(img.dtype)
+    out[p:-p, p:-p] = img
+    return out
+
+
 def _preprocess_image_for_lens(img: Image.Image) -> Tuple[Optional[bytes], int, int]:
     """Prepares image for Google Lens Protobuf API."""
     try:
@@ -145,8 +181,8 @@ def _preprocess_image_for_lens(img: Image.Image) -> Tuple[Optional[bytes], int, 
         return (None, 0, 0)
 
 
-@register_OCR("google_lens_exp")
-class OCRLensAPI_exp(OCRBase):
+@register_OCR("google_lens")
+class OCRGoogleLens(OCRBase):
     """
     OCR using the experimental Google Lens Protobuf API (using requests).
     Requires 'betterproto', 'requests', and 'lens_betterproto.py'.
@@ -154,8 +190,24 @@ class OCRLensAPI_exp(OCRBase):
 
     dependencies = ['betterproto']
 
+    # after moch1oka/ocr-sub-cloud: many requests at once over kept-alive sessions, no pause
+    # between them (BT waited 1.5 s per request, one at a time)
     params = {
-        "delay": 1.5,
+        "threads": {
+            "value": 16,
+            "description": "Lines sent to Google Lens at once. More is faster but more likely to be rate limited (HTTP 429).",
+            "display_name": "Parallel requests",
+        },
+        "min_interval": {
+            "value": 0.0,
+            "description": "Seconds between the starts of two requests (0 = none). Raise it when Google answers HTTP 429.",
+            "display_name": "Min. interval (s)",
+        },
+        "language": {
+            "value": "auto",
+            "description": "Language hint: auto = the project's source language (Translator settings), or a code such as ja, en, vi.",
+            "display_name": "Language",
+        },
         "newline_handling": {
             "type": "selector",
             "options": ["preserve", "remove"],
@@ -169,11 +221,6 @@ class OCRLensAPI_exp(OCRBase):
             "description": "Convert text to lowercase except first letter of sentences.",
             "display_name": "No Uppercase",
         },
-        "target_language": {
-            "value": "ja",
-            "description": "Target language code (e.g., 'ja', 'en', 'ru').",
-            "display_name": "Target Language",
-        },
         "proxy": {
             "value": "",
             "description": 'Proxy (requests format: e.g., http://user:pass@host:port or {"http": ..., "https": ...})',
@@ -181,13 +228,18 @@ class OCRLensAPI_exp(OCRBase):
         "description": "OCR using Google Lens Protobuf API (requests backend)",
     }
 
+    def parallel_requests(self) -> int:
+        try:
+            return max(1, int(self.get_param_value("threads")))
+        except (TypeError, ValueError):
+            return 1
+
     @property
     def request_delay(self) -> float:
-        delay_val = self.get_param_value("delay")
         try:
-            return max(0.0, float(delay_val))
-        except (ValueError, TypeError, AttributeError):
-            return 1.0
+            return max(0.0, float(self.get_param_value("min_interval")))
+        except (ValueError, TypeError):
+            return 0.0
 
     @property
     def newline_handling(self) -> str:
@@ -201,56 +253,28 @@ class OCRLensAPI_exp(OCRBase):
 
     @property
     def target_language(self) -> str:
-        lang = self.get_param_value("target_language")
-        return lang if isinstance(lang, str) and len(lang) >= 2 else "ja"
+        return cloud_lang(self.get_param_value("language")).lens_lang
 
     @property
     def proxy(self) -> Optional[Dict[str, str]]:
         val = self.get_param_value("proxy")
-        proxies_dict = None
         if isinstance(val, str) and val.strip().startswith("{"):
             try:
-                parsed_dict = json.loads(val)
-                if isinstance(parsed_dict, dict):
-                    proxies_dict = {}
-                    # Ensure keys are 'http' and 'https' for requests
-                    http_key = next(
-                        (
-                            k
-                            for k in parsed_dict
-                            if k.lower() == "http" or k.lower() == "http://"
-                        ),
-                        None,
-                    )
-                    https_key = next(
-                        (
-                            k
-                            for k in parsed_dict
-                            if k.lower() == "https" or k.lower() == "https://"
-                        ),
-                        None,
-                    )
-                    if http_key:
-                        proxies_dict["http"] = parsed_dict[http_key]
-                    if https_key:
-                        proxies_dict["https"] = parsed_dict[https_key]
-                    return proxies_dict if proxies_dict else None
+                d = json.loads(val)
             except Exception:
-                if val.strip():
-                    proxies_dict = {"http": val.strip(), "https": val.strip()}
-                else:
-                    return None
-        elif isinstance(val, str) and val.strip():
-            proxies_dict = {"http": val.strip(), "https": val.strip()}
-        elif isinstance(val, dict) and val:
-            # Assume dict is already in {'http': ..., 'https': ...} format
-            proxies_dict = val
-
-        return proxies_dict if proxies_dict else None
+                return None
+            if isinstance(d, dict):
+                out = {k.lower().rstrip(":/"): v for k, v in d.items() if k.lower().rstrip(":/") in ("http", "https")}
+                return out or None
+            return None
+        if isinstance(val, str) and val.strip():
+            return {"http": val.strip(), "https": val.strip()}
+        return None
 
     def __init__(self, **params) -> None:
         super().__init__(**params)
-        self.last_request_time: float = 0
+        self._spacing = Spacing()
+        self._sessions = SessionPool(self._new_session)
         self._api_url = "https://lensfrontend-pa.googleapis.com/v1/crupload"
         self._api_key = "AIzaSyDr2UxVnv_U85AbhhY8XSHSIavUW0DC-sY"
         self._api_headers = {
@@ -265,6 +289,13 @@ class OCRLensAPI_exp(OCRBase):
             "Accept-Encoding": "gzip, deflate, br",
             "Accept-Language": "en-US,en;q=0.9",
         }
+
+    def _new_session(self) -> requests.Session:
+        s = requests.Session()
+        s.headers.update(self._api_headers)
+        s.proxies = self.proxy or {}
+        s.verify = os.environ.get("OCR_SKIP_SSL_VERIFY", "false").lower() not in ("true", "1", "yes")
+        return s
 
     def _prepare_protobuf_request(
         self, image_bytes: bytes, width: int, height: int
@@ -284,9 +315,10 @@ class OCRLensAPI_exp(OCRBase):
 
             client_ctx.platform = Platform.WEB
             client_ctx.surface = Surface.CHROMIUM
-            locale_ctx.language = self.target_language
-            locale_ctx.region = "JP"
-            locale_ctx.time_zone = "Asia/Tokyo"
+            lang = cloud_lang(self.get_param_value("language"))
+            locale_ctx.language = lang.lens_lang
+            locale_ctx.region = lang.lens_region
+            locale_ctx.time_zone = ""
 
             filter_obj = AppliedFilter(filter_type=LensOverlayFilterType.AUTO_FILTER)
             client_ctx.client_filters.filter.append(filter_obj)
@@ -321,10 +353,7 @@ class OCRLensAPI_exp(OCRBase):
                     )
                     return ""
                 else:
-                    self.logger.debug(
-                        "Lens server returned non-critical error: Type=0 (UNKNOWN_TYPE)."
-                        " Attempting to extract text anyway."
-                    )
+                    # every answer carries an empty error (Type 0): not worth a log line per crop
                     has_error_type_0 = True
 
             text_layout = getattr(
@@ -372,144 +401,40 @@ class OCRLensAPI_exp(OCRBase):
     def _execute_ocr_request(
         self, image_bytes: bytes, width: int, height: int
     ) -> Optional[LensOverlayServerResponse]:
-        """Sends prepared request via requests and returns deserialized response."""
+        """Sends the request on this thread's session; ModuleRunError when Google keeps
+        refusing it (rate limit, network) or the answer cannot be read."""
         payload = self._prepare_protobuf_request(image_bytes, width, height)
         if not payload:
-            return None
-
-        self._respect_delay()
-        response_proto = None
-        session = requests.Session()
-
-        current_proxy = self.proxy
-        if current_proxy:
-            session.proxies = current_proxy
-            if self.debug_mode:
-                self.logger.debug(
-                    f"Using requests proxy configuration: {current_proxy}"
-                )
-
-        # Determine SSL verification
-        skip_ssl_verify = os.environ.get("OCR_SKIP_SSL_VERIFY", "false").lower() in (
-            "true",
-            "1",
-            "yes",
-        )
-        ssl_verify = not skip_ssl_verify
-
+            raise ModuleRunError("google_lens: could not build the request")
+        self._spacing.wait(self.request_delay)
+        r = post_with_retry(self._sessions.get(), self._api_url, "google_lens",
+                            stop=self.stop_requested, data=payload, timeout=(10.0, 30.0))
         try:
-            if self.debug_mode:
-                self.logger.debug(
-                    f"Sending Protobuf request ({len(payload)} bytes) via requests "
-                    f"to lens api (SSL Verify: {ssl_verify})"
-                )
-
-            response = session.post(
-                self._api_url,
-                data=payload,
-                headers=self._api_headers,
-                timeout=(10.0, 30.0),
-                verify=ssl_verify,
-            )
-            self.last_request_time = time.time()
-
-            if self.debug_mode:
-                self.logger.debug(
-                    f"Received requests response status: {response.status_code}"
-                )
-
-            response.raise_for_status()
-
-            response_proto = LensOverlayServerResponse().parse(response.content)
-            if self.debug_mode:
-                self.logger.debug("Protobuf response parsed successfully (requests).")
-
-        except requests.exceptions.SSLError as e:
-            self.logger.error(
-                f"SSL Error connecting to Lens API (requests): {e}. "
-                f"If using a proxy or corporate network, check its configuration. "
-                f"You might need to trust a custom CA or set OCR_SKIP_SSL_VERIFY=true (unsafe).",
-                exc_info=self.debug_mode,
-            )
-        except requests.exceptions.HTTPError as e:
-            response_text = getattr(e.response, "text", "N/A")[:500]
-            self.logger.error(
-                f"HTTP error from Lens API (requests): {e.response.status_code}. "
-                f"Response: {response_text}",
-                exc_info=self.debug_mode,
-            )
-        except requests.exceptions.RequestException as e:
-            self.logger.error(
-                f"Request error connecting to Lens API (requests): {e}",
-                exc_info=self.debug_mode,
-            )
-        except (betterproto.Error, ValueError, TypeError) as e:
-            self.logger.error(
-                f"Failed to parse Protobuf response (requests): {e}",
-                exc_info=self.debug_mode,
-            )
-            if "response" in locals() and hasattr(response, "content"):
-                self.logger.debug(
-                    f"Raw response content (first 500 bytes): {response.content[:500]}"
-                )
+            return LensOverlayServerResponse().parse(r.content)
         except Exception as e:
-            self.logger.error(
-                f"Unexpected error during OCR request (requests): {e}",
-                exc_info=self.debug_mode,
-            )
-        finally:
-            session.close()
+            raise ModuleRunError(f"google_lens: answer could not be read ({e})") from e
 
-        return response_proto
+    def _read(self, img: np.ndarray) -> str:
+        processed_bytes, width, height = _preprocess_image_for_lens(Image.fromarray(img))
+        if not processed_bytes:
+            raise ModuleRunError("google_lens: could not encode the image")
+        return self._parse_protobuf_response(self._execute_ocr_request(processed_bytes, width, height))
 
     def ocr_img(self, img: np.ndarray, **kwargs) -> str:
-        """Main OCR method for a single image (numpy array)."""
-        if self.debug_mode > 1:
-            self.logger.debug(
-                f"Starting OCR (Lens Protobuf / requests) on image shape: {img.shape}"
-            )
+        """Text of one crop (RGB numpy array). Thread safe: OCRBase sends several at once."""
         if img is None or img.size == 0:
-            if self.debug_mode:
-                self.logger.warning("Empty image provided")
             return ""
-
-        full_text = ""
-        try:
-            pil_img = Image.fromarray(img)
-            processed_bytes, width, height = _preprocess_image_for_lens(pil_img)
-
-            if not processed_bytes:
-                self.logger.error("Image preprocessing failed.")
-                return ""
-            if self.debug_mode > 1:
-                self.logger.debug(
-                    f"Preprocessed image: {width}x{height}, {len(processed_bytes)} bytes"
-                )
-
-            response_proto = self._execute_ocr_request(processed_bytes, width, height)
-
-            if response_proto:
-                full_text = self._parse_protobuf_response(response_proto)
-                if self.debug_mode and full_text:
-                    self.logger.debug(f"Parsed text preview: '{full_text[:100]}...'")
-
-                if self.newline_handling == "remove":
-                    full_text = re.sub(r"\s+", " ", full_text).strip()
-                full_text = self._apply_punctuation_and_spacing(full_text)
-                if self.no_uppercase:
-                    full_text = self._apply_no_uppercase(full_text)
-            else:
-                self.logger.warning(
-                    "OCR request did not return a valid response object."
-                )
-
-        except Exception as e:
-            self.logger.error(
-                f"Unexpected error in OCR process: {e}", exc_info=self.debug_mode
-            )
-            return ""
-
-        return str(full_text) if full_text is not None else ""
+        full_text = self._read(img)
+        if spelled_marks(full_text, self.target_language):
+            again = self._read(pad_crop(img))
+            if not spelled_marks(again, self.target_language):
+                full_text = again
+        if self.newline_handling == "remove":
+            full_text = re.sub(r"\s+", " ", full_text).strip()
+        full_text = self._apply_punctuation_and_spacing(full_text)
+        if self.no_uppercase:
+            full_text = self._apply_no_uppercase(full_text)
+        return full_text or ""
 
     def _apply_no_uppercase(self, text: str) -> str:
         """Applies lowercase except for first letter of sentences."""
@@ -529,30 +454,9 @@ class OCRLensAPI_exp(OCRBase):
         """Drops spaces before punctuation. Lens gives the spaces between words itself; BT also
         put a space after every mark, which broke "3.6.", "(H.7)", "PGS.TS." and "1,5".
 
-        >>> OCRLensAPI_exp._apply_punctuation_and_spacing('3.6. Các cử động (H.7) , 1,5 cm ; PGS.TS. Huy')
+        >>> OCRGoogleLens._apply_punctuation_and_spacing('3.6. Các cử động (H.7) , 1,5 cm ; PGS.TS. Huy')
         '3.6. Các cử động (H.7), 1,5 cm; PGS.TS. Huy'
         """
         text = re.sub(r"\s+([,.!?…:;])", r"\1", text)
         text = re.sub(r"\s+", " ", text)
         return text.strip()
-
-    def _respect_delay(self):
-        """Ensures minimum delay between requests."""
-        current_time = time.time()
-        time_since_last = current_time - self.last_request_time
-        required_delay = self.request_delay
-        if time_since_last < required_delay:
-            sleep_time = required_delay - time_since_last
-            if self.debug_mode:
-                self.logger.info(f"Delay: Sleeping for {sleep_time:.3f}s")
-            time.sleep(sleep_time)
-
-    def updateParam(self, param_key: str, param_content: Any):
-        """Updates a parameter."""
-        # No client re-initialization needed for requests on proxy change
-        if param_key == "delay":
-            try:
-                param_content = max(0.0, float(param_content))
-            except (ValueError, TypeError):
-                param_content = 1.0
-        super().updateParam(param_key, param_content)

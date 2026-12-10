@@ -710,11 +710,25 @@ class MainWindow(_BASE):
         self._run_inline(self.tr('Translate page'), fn)
 
     def on_ocr_block(self, bid: str) -> None:
+        res = {}
+
         def fn(page):
             b = page.block_by_id(bid)
             if b is not None:
-                self.mm.modules.get('ocr').ocr_page(self.proj, self.cur_page, [b])
+                before = list(b.text)
+                kept = (list(b.text), copy.deepcopy(b.lines), list(b.xyxy), b.font_size, b.line_spacing)
+                ocr = self.mm.modules.get('ocr')
+                ocr.ocr_page(self.proj, self.cur_page, [b])
+                empty = not b.has_text()
+                if empty and b.source == 'pdf_hidden':   # as the pipeline: keep the layer text
+                    b.text, b.lines, b.xyxy, b.font_size, b.line_spacing = kept
+                res.update(name=ocr.name, same=list(b.text) == before, empty=empty)
         self._run_inline(self.tr('OCR box'), fn)
+        if res:   # a read that changes nothing looked like a dead button
+            self.bottomBar.set_idle(
+                self.tr('OCR box ({}): read nothing, text kept').format(res['name']) if res['empty']
+                else self.tr('OCR box ({}): same text as before').format(res['name']) if res['same']
+                else self.tr('OCR box ({}): text updated').format(res['name']))
 
     # ---- modules / pipeline -------------------------------------------------------------
     def on_module_changed(self, module_type: str, key: str) -> None:

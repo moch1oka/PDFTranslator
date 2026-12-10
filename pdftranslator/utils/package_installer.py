@@ -179,6 +179,59 @@ def _loaded_distributions() -> Dict[str, Optional[str]]:
 
 
 # ---- pip --------------------------------------------------------------------------------
+# distributions that install the same import package; the key is left out of an install when one
+# of its values is already there (rapidocr, meikiocr, easyocr ask for opencv-python-headless, whose
+# cv2 would overwrite opencv-python's files)
+SAME_PACKAGE = {
+    'opencv-python-headless': ('opencv-python', 'opencv-contrib-python', 'opencv-contrib-python-headless'),
+    'opencv-contrib-python-headless': ('opencv-contrib-python',),
+}
+
+
+def redundant_in(plan: Sequence[str], installed: Callable[[str], Optional[str]]) -> List[str]:
+    """Entries of a pip install plan (``name==version``) whose import package another installed
+    distribution already provides.
+
+    >>> have = {'opencv-python': '5.1.0'}.get
+    >>> redundant_in(['rapidocr==3.10.1', 'opencv-python-headless==5.1.0.95', 'shapely==2.2'], have)
+    ['opencv-python-headless==5.1.0.95']
+    >>> redundant_in(['opencv-python-headless==5.1'], {}.get)
+    []
+    """
+    out = []
+    for item in plan:
+        alts = SAME_PACKAGE.get(_norm(requirement_name(item)), ())
+        if any(installed(a) for a in alts):
+            out.append(item)
+    return out
+
+
+def _install_plan(pkgs: Sequence[str], extra: Sequence[str]) -> Optional[List[str]]:
+    """``name==version`` pip would install for ``pkgs`` (pip's --dry-run --report), None if pip
+    cannot tell."""
+    import json
+    import tempfile
+    fd, rep = tempfile.mkstemp(suffix='.json')
+    os.close(fd)
+    try:
+        cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-q', '--dry-run',
+               '--report', rep] + list(extra) + list(pkgs)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf8', errors='replace',
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if r.returncode != 0:
+            return None
+        with open(rep, encoding='utf8') as f:
+            data = json.load(f)
+        return [f"{i['metadata']['name']}=={i['metadata']['version']}" for i in data.get('install', [])]
+    except Exception:
+        return None
+    finally:
+        try:
+            os.remove(rep)
+        except OSError:
+            pass
+
+
 def _pypi_mirror() -> str:
     try:
         from .config import pcfg
@@ -212,7 +265,16 @@ def pip_install(reqs: Sequence[str], log: Optional[Callable[[str], None]] = None
             batches.append((tr, ['--index-url', prof['index_url']]))
     if other:
         mirror = _pypi_mirror()
-        batches.append((other, ['--index-url', mirror] if mirror else []))
+        extra = ['--index-url', mirror] if mirror else []
+        plan = _install_plan(other, extra)
+        skip = redundant_in(plan, _installed_version) if plan else []
+        if skip:
+            # install exactly the rest of pip's plan, without its dependency resolution pulling
+            # the skipped ones back in
+            log(f'not installing {", ".join(skip)}: already provided by an installed package')
+            batches.append(([p for p in plan if p not in skip], extra + ['--no-deps']))
+        else:
+            batches.append((other, extra))
     for pkgs, extra in batches:
         cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check'] + (['-U'] if upgrade else []) \
             + extra + pkgs

@@ -7,13 +7,63 @@
   CPU, `-Torch` để ép), `launch_win.bat` để mở. `python -m pdftranslator.utils.package_installer torch`.
 - Module thiếu thư viện thì tự `pip install` khi chọn (torch đúng bản CUDA/CPU, mirror PyPI); model tự
   tải theo danh sách kiểu BT (nhiều file, zip, sha256 được nhớ theo cỡ + ngày sửa, mirror Hugging Face).
+- OCR đám mây nhanh hơn, học theo moch1oka/ocr-sub-cloud: gửi nhiều dòng một lúc (`threads`, mặc định
+  16), giữ kết nối mỗi luồng, không chờ giữa hai request (`min_interval`, mặc định 0; BT chờ 1,5 s mỗi
+  dòng), gửi lại khi gặp 429/5xx. `google_lens` trên 5 trang scan cuốn Giải phẫu: 181 dòng trong
+  9,7 s (trước khoảng 5 phút), chữ y như khi chạy từng dòng. Gợi ý ngôn ngữ (`language`, mặc định `auto`)
+  lấy theo ngôn ngữ nguồn của project, không còn cố định tiếng Nhật. Lỗi mạng/429 nay báo lỗi rõ
+  thay vì trả dòng rỗng.
+- Module Lens lấy từ BT đổi tên `google_lens_exp` → `google_lens`; config cũ tự chuyển (lựa chọn + tham số; bỏ `delay`, `target_language` đã thay bằng `min_interval`, `language`, nên không còn cảnh báo "Found invalid google_lens config" khi mở app).
+- OCR mới `bing_ocr` (Bing Visual Search, miễn phí, không cần key, tự cài `curl_cffi`): 181 dòng trong
+  21 s; trên bản scan tiếng Việt đọc kém Lens một chút (còn "bán", "mô tá"). Như owocr/LunaTranslator:
+  đi theo redirect tải ảnh sang máy chủ Bing khu vực.
+- OCR chạy trên máy lấy từ owocr / LunaTranslator (thư viện tự cài khi chọn):
+  - `oneocr`: OCR của Snipping Tool Windows 11, offline, không cần GPU, 60–100 ms/dòng; đọc đúng Việt, Nhật,
+    Trung, Hàn, Anh trên chữ in sạch. Scan Murphy (tiếng Anh): 143/158 khối giống Lens (Bing 135). Scan
+    Giải phẫu (tiếng Việt): sau Lens và Bing, còn sót dấu ("phầu", "Chú biên"). Lấy 3 file
+    (oneocr.dll, oneocr.onemodel, onnxruntime.dll) từ `data/models/oneocr`, `~/.config/oneocr` hoặc
+    Snipping Tool đã cài; chạy trong tiến trình con vì `onnxruntime.dll` của nó trùng tên với bản pip
+    mà app đã nạp (LunaTranslator cũng làm vậy).
+  - `rapidocr`: PaddleOCR PP-OCRv6/v5 trên ONNX Runtime; `auto` chọn v6 (Latin, Trung, Nhật) hoặc bộ nhận
+    dạng v5 của ngôn ngữ (Hàn, Kirin, Thái, Ả Rập...). Mặc định chỉ nhận dạng (ảnh dòng đã là một dòng),
+    khoảng 80 ms/dòng; bật "Detect lines in crop" cho box của detector ảnh có thể gộp nhiều hàng.
+  - `easyocr` (PyTorch, 80+ ngôn ngữ, có tiếng Việt), `meikiocr` (tiếng Nhật in/game, ~80 ms/dòng).
+  - Không lấy: Tesseract (phải cài riêng tesseract.exe; đã bỏ), NDLOCR-Lite (gói pip cài thẳng các module `ocr`, `config`, `model` vào site-packages và
+    hạ numpy), WeChat/QQ OCR (cần WeChat + DLL riêng của Luna), Apple Vision/Live Text (chỉ macOS).
+    TTime chỉ có PaddleOCR (đã có), immersive-translate không có mã nguồn OCR.
+- `google_screen_ai_ocr` (Chrome Screen AI): giải phóng module rồi tải lại (giải phóng bộ nhớ, đổi OCR qua lại,
+  hai bản module) làm **sập cả app** (0xC0000409) vì DLL bị khởi tạo lần hai sau `UninitializeOCR`; nay
+  cả tiến trình dùng chung một engine. Đo lại: chữ sạch 5 ngôn ngữ đúng, 30–120 ms/dòng; scan Giải phẫu 33/53
+  khối giống Lens (Bing 36, OneOCR 28), scan Murphy 145/158 (OneOCR 143, Bing 135), 22–27 dòng/s.
+- Dịch: số mục mà máy dịch làm rơi dấu chấm ("3.6. Movements" → "3.6 Các chuyển động", m2m100) được trả
+  lại "3.6."; trước chỉ sửa chiều ngược lại ("4 It" → "4. Việc").
+- `windows_ocr` báo thiếu bộ nhận dạng tiếng Việt: nay gợi ý `google_screen_ai_ocr`/`oneocr` (offline),
+  `google_lens`/`bing_ocr` thay vì chỉ `llm_ocr`.
+- `google_lens` đọc dấu mũ thành chữ "hat" ở dòng chữ in hoa cắt sát ("HÀ NỘI - 2025" thành
+  "H hat A N hat QI - 2025", trang 1 cuốn Giải phẫu, lần nào cũng vậy): gặp chữ đó (ngoài tiếng Anh) thì
+  gửi lại dòng đó với lề màu nền quanh ảnh. Không thêm lề cho mọi dòng: thử trên cả hai sách thì Lens đọc
+  sai chỗ khác và đọc thêm cả chấm đầu dòng, chữ lề ("C When", "1 They"). Các dòng khác gửi y như cũ.
+- Nút "OCR box" bị tắt với box của lớp OCR ẩn (`pdf_hidden`, sách scan) nên bấm không có phản hồi gì:
+  nay bật cho cả loại box này (box đọc ra rỗng thì giữ chữ cũ, như pipeline). Nút bị tắt (box của lớp
+  chữ thật trong PDF) nay mờ, viền đứt nét và có chú thích lý do; trước trông y như nút bật. Bấm xong,
+  thanh dưới báo "text updated" / "same text as before" / "read nothing, text kept".
+- Hộp Run: ô "Pages to Run" chỉ hiện được một chữ số ("7" của 730) vì stylesheet chừa 36 px cho nút tăng/giảm đã ẩn; nay hiện đủ số trang (thử 730, 12000).
+- `google_lens` không còn in dòng DEBUG "Lens server returned non-critical error: Type=0" cho mỗi dòng chữ
+  (mọi phản hồi của Lens đều có trường lỗi rỗng này; lỗi thật vẫn được báo).
+- Lưu ý PaddleOCR (`ppv6_onnx`, `rapidocr`): bộ ký tự PP-OCRv6 thiếu phần lớn chữ Việt có dấu chồng
+  (ả, ạ, ấ, ữ, ờ...) nên "Những" thành "Nhng"; tiếng Việt nên dùng `google_lens`, `bing_ocr`, `easyocr`
+  hoặc `oneocr`.
+- Engine tự phát hiện dòng (Bing, OneOCR, RapidOCR, EasyOCR, meikiocr): mẩu bị cắt đôi ở khoảng trống rộng
+  được ghép lại thành một hàng; mẩu của dòng trên/dưới lọt vào phần đệm ảnh dòng bị bỏ.
+- Cài thư viện tự động: không cài `opencv-python-headless` khi đã có `opencv-python` (rapidocr,
+  meikiocr, easyocr đòi bản headless, cài vào sẽ ghi đè `cv2`); phần còn lại cài đúng như pip tính.
 - Sách scan có lớp OCR sẵn (cuốn Giải phẫu): dấu thanh mà lớp OCR cũ đọc thành chữ rác riêng
   (`1 •`, `* * A`, `Ấ` trên dòng tiêu đề) không còn thành box nhỏ đè lên dấu; chỉ bỏ mẩu ≤ 3 chữ/số,
   nhỏ hơn 0,65 lần dòng chữ thật nó nằm trên, của lớp OCR ẩn (cả cuốn 730 trang: 18 mẩu, toàn rác).
 - "OCR boxes that already have text" (Force OCR) nay đọc lại cả box của lớp OCR ẩn bằng module OCR
   đang chọn, từ ảnh gốc, từng dòng ("ngưòi … cuôn Giải phân" → "người … cuốn Giải phẫu"); dòng nào
   module không đọc được thì giữ chữ cũ. Trước đây OCR chỉ chạy trên box lấy từ ảnh.
-- `google_lens_exp`, `google_vision`: không chèn dấu cách sau mọi dấu câu nữa ("3.6.", "(H.5)",
+- `google_lens`, `google_vision`: không chèn dấu cách sau mọi dấu câu nữa ("3.6.", "(H.5)",
   "PGS.TS.", "2,5 cm" giữ nguyên).
 - Sửa sau khi chạy thử thật từng module:
   - Translator không có model (deepl, …) giờ cũng tự cài thư viện trước khi dịch.
@@ -25,7 +75,7 @@
   - `llm_inpaint` không thử lại lỗi cấu hình; lỗi HTTP của LLM chỉ ghi lý do ngắn (không in cả
     trang HTML) kèm địa chỉ đã gọi.
 - OCR từ BallonsTranslator: `mit48px`, `mit48px_ctc`, `manga_ocr`, `ppv6_onnx`, `PaddleOCRVLManga`,
-  `hayai_ocr_v2_7_supernova`, `google_vision`, `google_lens_exp`, `google_screen_ai_ocr`, `stariver_ocr` (chạy trên từng dòng
+  `hayai_ocr_v2_7_supernova`, `google_vision`, `google_lens`, `google_screen_ai_ocr`, `stariver_ocr` (chạy trên từng dòng
   như OCR của app; dòng dọc được xoay).
 - Translator từ BallonsTranslator: `baidu`, `caiyun`, `deepl`, `yandex`, `sakura`, `sugoi`, `eztrans`.
 - Provider LLM dùng chung (OpenAI, Gemini, OpenRouter, DeepSeek, LM Studio, Ollama, Codex đăng nhập

@@ -63,7 +63,8 @@ def install_hint(tag: str) -> str:
     name = NO_OCR_PACK.get(tag.split('-')[0].lower())
     if name:
         return (f'Windows OCR has no {name} recognizer (Microsoft does not ship one, installing a language '
-                f'pack does not help). Use the "llm_ocr" OCR instead.')
+                f'pack does not help). Use "google_screen_ai_ocr" or "oneocr" (offline), "google_lens" or '
+                f'"bing_ocr" instead.')
     return (f'Install the Windows OCR language pack in an administrator PowerShell: '
             f'Add-WindowsCapability -Online -Name "Language.OCR~~~{tag}~0.0.1.0" '
             f'(or Settings > Time & language > Language > add the language with "Optical character recognition")')

@@ -149,8 +149,13 @@ class TextPanel(QWidget):
         self.locked.setChecked(blk.locked)
         self.keep.setChecked(blk.keeps_original)
         self.keep.setToolTip(KEEP_REASONS.get(blk.keep_original, ''))
-        # pdf_text lines come from the PDF itself; editing them is allowed but rarely needed
-        self.ocr_btn.setEnabled(blk.source == 'image')
+        # boxes read from pixels: raster text and the hidden OCR layer of a scan (its text came
+        # from some earlier OCR, often wrong); a real text layer box has exact text, nothing to read
+        readable = blk.source in ('image', 'pdf_hidden')
+        self.ocr_btn.setEnabled(readable)
+        self.ocr_btn.setToolTip(
+            self.tr('Read this box again with the OCR module chosen at the bottom') if readable
+            else self.tr("This box's text comes from the PDF's text layer (exact): nothing to OCR"))
 
     def _set_color(self, rgb) -> None:
         self._color = [int(c) for c in rgb]

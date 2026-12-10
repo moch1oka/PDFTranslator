@@ -284,7 +284,10 @@ class RunPipelineDialog(QDialog):
             sp.setRange(1, max(1, page_count))
             sp.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             sp.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            sp.setFixedWidth(58)
+            # room for the largest page number at the box's font (12px in the stylesheet) + padding
+            sp.ensurePolished()
+            digits = sp.fontMetrics().horizontalAdvance('0' * len(str(max(1, page_count))))
+            sp.setFixedWidth(max(58, digits + 24))
         lo, hi = (1, page_count) if page_range is None else (page_range[0] + 1, page_range[1] + 1)
         self.p_from.setValue(lo)
         self.p_to.setValue(hi)

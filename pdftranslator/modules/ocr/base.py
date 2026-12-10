@@ -33,6 +33,68 @@ def register_OCR(name: str):
     return deco
 
 
+def join_rows(items, height: float = 0) -> str:
+    """Engines that detect text themselves (Bing, OneOCR, RapidOCR...) may cut one row of a
+    crop at a wide gap (a number and its title, table cells). ``items``: (text, (x0, y0, x1,
+    y1) or None) as the engine lists them. Pieces whose vertical centres are within half a
+    line height are one row again, left to right; rows top to bottom, joined by '\\n'.
+
+    >>> join_rows([('title', (40, 1, 90, 11)), (' 3.6. ', (0, 0, 30, 10)), ('next', (0, 14, 40, 24))])
+    '3.6. title\\nnext'
+    >>> join_rows([('a', None), ('b', (0, 0, 1, 1))])
+    'a\\nb'
+
+    ``height``: of the line crop. run_ocr pads crops by 12 % of the line height, which may take
+    in the edge of the row above or below; a local detector then reads that sliver as a row.
+    Pieces centred in the outer 12 % of the crop are dropped:
+
+    >>> join_rows([('ear', (0, 0, 50, 6)), ('Line', (0, 8, 60, 52)), ('nex', (0, 55, 40, 60))], height=60)
+    'Line'
+    """
+    items = [(t.strip(), b) for t, b in items if t and t.strip()]
+    if height and all(b is not None for _, b in items):
+        mid = [(t, b) for t, b in items if 0.12 * height <= (b[1] + b[3]) / 2 <= 0.88 * height]
+        items = mid or items
+    if any(b is None for _, b in items):
+        return '\n'.join(t for t, _ in items)
+    rows = []
+    for t, b in sorted(items, key=lambda it: (it[1][1] + it[1][3]) / 2):
+        cy, hh = (b[1] + b[3]) / 2, b[3] - b[1]
+        if rows and abs(cy - rows[-1][0]) <= 0.5 * max(hh, rows[-1][1]):
+            rows[-1][2].append((b[0], t))
+        else:
+            rows.append([cy, hh, [(b[0], t)]])
+    return '\n'.join(' '.join(t for _, t in sorted(r[2])) for r in rows)
+
+
+def quad_box(pts):
+    """(x0, y0, x1, y1) of a quad given as 4 (x, y) pairs or a flat x1, y1, ... x4, y4 list.
+
+    >>> quad_box([[1, 2], [9, 2], [9, 7], [1, 8]]), quad_box([1, 2, 9, 2, 9, 7, 1, 8])
+    ((1.0, 2.0, 9.0, 8.0), (1.0, 2.0, 9.0, 8.0))
+    """
+    a = np.asarray(pts, dtype=float).reshape(-1, 2)
+    return float(a[:, 0].min()), float(a[:, 1].min()), float(a[:, 0].max()), float(a[:, 1].max())
+
+
+def fit_size(img: np.ndarray, min_side: int = 0, max_side: int = 0) -> np.ndarray:
+    """``img`` scaled (aspect kept) so both sides are >= ``min_side`` and <= ``max_side`` where
+    possible: OneOCR and Bing refuse images under 50 px.
+
+    >>> fit_size(np.zeros((20, 300, 3), np.uint8), 50).shape, fit_size(np.zeros((8000, 10, 3), np.uint8), 0, 4000).shape
+    ((50, 750, 3), (4000, 5, 3))
+    """
+    import cv2
+    h, w = img.shape[:2]
+    s = max(1.0, (min_side / h) if min_side else 1, (min_side / w) if min_side else 1)
+    if max_side:
+        s = min(s, max_side / h, max_side / w)
+    if abs(s - 1) < 1e-6:
+        return img
+    return cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))),
+                      interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA)
+
+
 class OCRBase(BaseModule):
     line_level = True  # False: engine prefers whole-block crops (result split by '\n')
     # the engine returns inline markdown (**bold**, *italic*, <u>, colour spans, ^sup^...):
@@ -58,24 +120,81 @@ class OCRBase(BaseModule):
             rows.append(remap_styles(sp, self._clean(to_plain(sp))))
         return '\n'.join(to_plain(r) for r in rows), rows
 
+    # cloud engines: how many crops ``ocr_img`` may read at once (it must be thread safe);
+    # 1 = one after the other
+    def parallel_requests(self) -> int:
+        return 1
+
+    def _read_crops(self, crops: list) -> Optional[list]:
+        """Engine replies (raw text) for ``crops`` (None = nothing to read), in order, in
+        parallel when the engine allows it. None when stopped before the end."""
+        n = max(1, int(self.parallel_requests() or 1))
+        todo = [i for i, c in enumerate(crops) if c is not None]
+        out = [''] * len(crops)
+        if n == 1 or len(todo) < 2:
+            for i in todo:
+                if self.stop_requested():
+                    return None
+                out[i] = self.ocr_img(crops[i]) or ''
+            return out
+        from concurrent.futures import ThreadPoolExecutor
+        stopped = []
+
+        def one(i):
+            if stopped or self.stop_requested():
+                stopped.append(1)
+                return
+            out[i] = self.ocr_img(crops[i]) or ''
+
+        ex = ThreadPoolExecutor(max_workers=min(n, len(todo)), thread_name_prefix=f'{self.name}-ocr')
+        try:
+            for f in [ex.submit(one, i) for i in todo]:
+                f.result()  # first engine error stops the page
+        except BaseException:
+            stopped.append(1)
+            raise
+        finally:
+            ex.shutdown(wait=True, cancel_futures=True)
+        return None if stopped else out
+
     def run_ocr(self, img: np.ndarray, blk_list: List[PdfTextBlock], conv=None, img_angle: int = 0) -> None:
         """OCR ``blk_list`` on ``img``; ``conv`` maps a pt rect to px rect of ``img``.
         ``img_angle``: direction of the image's x axis on the page (0/90/180/270); crops are
-        turned so the text is horizontal for the engine (rotated pages, sideways scans)."""
+        turned so the text is horizontal for the engine (rotated pages, sideways scans).
+        Every crop of the image is read first (in parallel for cloud engines), then the
+        blocks are filled; a stop leaves all of them as they were."""
         if not self.all_model_loaded():
             self.load_model()
         h, w = img.shape[:2]
+        crops, plan = [], []
         for blk in blk_list:
-            if self.stop_requested():
-                return
             rel = (int(getattr(blk, 'angle', 0) or 0) - int(img_angle)) % 360
+            if self.line_level and blk.lines:
+                idx = []
+                for ln in blk.lines:
+                    crop = self._crop(img, conv(ln.bbox) if conv else ln.bbox, w, h, pad_ratio=0.12)
+                    idx.append(len(crops))
+                    crops.append(rot_px(crop, rel) if crop is not None else None)
+                plan.append((blk, True, idx))
+            else:
+                crop = self._crop(img, conv(blk.xyxy) if conv else blk.xyxy, w, h, pad_ratio=0.05)
+                plan.append((blk, False, [len(crops)]))
+                crops.append(np.ascontiguousarray(rot_px(crop, rel)) if crop is not None else None)
+        try:
+            replies = self._read_crops(crops)
+        except ModuleRunError:
+            raise
+        except Exception as e:
+            raise ModuleRunError(f'{self.name}: {e}') from e
+        if replies is None:
+            return
+        for blk, per_line, idx in plan:
             try:
                 styled = []
-                if self.line_level and blk.lines:
+                if per_line:
                     raws = []
-                    for ln in blk.lines:
-                        crop = self._crop(img, conv(ln.bbox) if conv else ln.bbox, w, h, pad_ratio=0.12)
-                        raw, st = self._plain_and_rows(self.ocr_img(rot_px(crop, rel)) if crop is not None else '')
+                    for i in idx:
+                        raw, st = self._plain_and_rows(replies[i])
                         raws.append(raw)
                         styled.extend(st)
                     rows = [p for p in (raws[0] or '').splitlines() if p.strip()] if len(raws) == 1 else []
@@ -85,9 +204,7 @@ class OCRBase(BaseModule):
                         blk.set_ocr_lines([self._clean(r) for r in raws])
                         self._drop_unread_lines(blk)
                 else:
-                    crop = self._crop(img, conv(blk.xyxy) if conv else blk.xyxy, w, h, pad_ratio=0.05)
-                    raw, styled = self._plain_and_rows(
-                        self.ocr_img(np.ascontiguousarray(rot_px(crop, rel))) if crop is not None else '')
+                    raw, styled = self._plain_and_rows(replies[idx[0]])
                     self._assign_multiline(blk, raw)
                 if styled:
                     blk.attach_line_styles(styled)

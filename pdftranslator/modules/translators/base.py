@@ -113,10 +113,22 @@ def keep_numbering(src: str, out: str) -> str:
     '4 Việc _____ đi làm.'
     >>> keep_numbering('4. It is', '4. Nó là'), keep_numbering('4 It', '4 Nó')
     ('4. Nó là', '4 Nó')
+
+    and the other way, a dot the translator dropped (m2m100: "3.6. Movements" -> "3.6 Các"):
+
+    >>> keep_numbering('3.6. Movements of the joints', '3.6 Các chuyển động của các khớp')
+    '3.6. Các chuyển động của các khớp'
+    >>> keep_numbering('3.6 Movements', '3.6. Các'), keep_numbering('1756 to 1791', '1756. đến')
+    ('3.6 Các', '1756. đến')
     """
-    m = re.match(r'(\d{1,3})\s', src or '')
-    if m and re.match(re.escape(m.group(1)) + r'\.\s', out):
-        return m.group(1) + out[len(m.group(1)) + 1:]
+    m = re.match(r'(\d{1,3}(?:\.\d{1,3})*)(\.?)\s', src or '')
+    if not m:
+        return out
+    num, dot = m.groups()
+    if not dot and re.match(re.escape(num) + r'\.\s', out):
+        return num + out[len(num) + 1:]
+    if dot and re.match(re.escape(num) + r'\s', out):
+        return num + '.' + out[len(num):]
     return out
 
 

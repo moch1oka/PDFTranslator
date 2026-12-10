@@ -321,11 +321,24 @@ class ScreenAIEngine:
                 self._lib.UninitializeMainContentExtraction()
                 self._mce_initialized = False
 
-    def __del__(self):
-        try:
-            self.close()
-        except:
-            pass
+    # no __del__ -> close(): the library crashes the whole process (0xC0000409) when OCR is
+    # initialized again after UninitializeOCR, so an engine lives as long as the process
+
+
+_ENGINES = {}
+_ENGINES_LOCK = threading.Lock()
+
+
+def shared_engine(model_dir: str) -> 'ScreenAIEngine':
+    """One engine per library for the whole process: unloading the module and loading it again
+    (free memory, switching OCR modules, a second instance) reuses it instead of initializing
+    the DLL a second time, which kills the app."""
+    key = os.path.normcase(os.path.abspath(model_dir))
+    with _ENGINES_LOCK:
+        eng = _ENGINES.get(key)
+        if eng is None:
+            eng = _ENGINES[key] = ScreenAIEngine(model_dir=model_dir)
+        return eng
 
 
 @register_OCR('google_screen_ai_ocr')
@@ -416,7 +429,7 @@ class OCRScreenAI(OCRBase):
             )
 
         LOGGER.debug(f"Initializing ScreenAI from {default_dir}...")
-        self.model = ScreenAIEngine(model_dir=default_dir)
+        self.model = shared_engine(default_dir)
 
     def ocr_img(self, img: np.ndarray, **kwargs) -> str:
         if self.model is None:

@@ -122,6 +122,7 @@ class ProgramConfig:
             LOGGER.warning(f'Failed to read config {path}: {e}; using defaults (file left untouched).')
             return
         if isinstance(data, dict):
+            migrate_renamed_modules(data)
             self.merge(data)
 
     def save(self, path: str = None) -> None:
@@ -133,6 +134,43 @@ class ProgramConfig:
             json.dump(self.to_dict(), f, ensure_ascii=False, indent=2,
                       default=lambda o: o.__name__ if isinstance(o, type) else str(o))
         os.replace(tmp, path)
+
+
+# modules renamed since a release: module type -> {old key: new key}
+RENAMED_MODULES = {'ocr': {'google_lens_exp': 'google_lens'}}
+# params a module no longer has, dropped quietly (else every start warns "Found invalid ... config"):
+# module type -> {module key: removed param keys}
+REMOVED_PARAMS = {'ocr': {'google_lens': ('delay', 'target_language')}}   # -> min_interval, language
+
+
+def migrate_renamed_modules(data: Dict) -> None:
+    """Point a saved config at the new names of renamed modules (selection and saved params).
+
+    >>> d = {'module': {'ocr': 'google_lens_exp', 'ocr_params': {'google_lens_exp': {'threads': 4}}}}
+    >>> migrate_renamed_modules(d); d['module']
+    {'ocr': 'google_lens', 'ocr_params': {'google_lens': {'threads': 4}}}
+    >>> d = {'module': {'ocr_params': {'google_lens_exp': {'delay': 1.5, 'target_language': 'ja', 'proxy': ''}}}}
+    >>> migrate_renamed_modules(d); d['module']['ocr_params']
+    {'google_lens': {'proxy': ''}}
+    """
+    m = data.get('module')
+    if not isinstance(m, dict):
+        return
+    for mtype, names in RENAMED_MODULES.items():
+        params = m.get(f'{mtype}_params')
+        for old, new in names.items():
+            if m.get(mtype) == old:
+                m[mtype] = new
+            if isinstance(params, dict) and old in params:
+                saved = params.pop(old)
+                params.setdefault(new, saved)
+    for mtype, mods in REMOVED_PARAMS.items():
+        params = m.get(f'{mtype}_params')
+        for key, gone in mods.items():
+            saved = params.get(key) if isinstance(params, dict) else None
+            if isinstance(saved, dict):
+                for k in gone:
+                    saved.pop(k, None)
 
 
 def _merge_dataclass(obj: Any, data: Dict, prefix: str) -> None:
