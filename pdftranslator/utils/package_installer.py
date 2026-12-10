@@ -140,6 +140,44 @@ def torch_profile() -> Dict:
     return select_torch_profile(detect_nvidia_gpus())
 
 
+def companion_pins(torch_version: str) -> Dict:
+    """torchvision / torchaudio builds that go with an installed torch, and its wheel index, so
+    that installing one of them never replaces torch itself.
+
+    >>> companion_pins('2.10.0+cpu')
+    {'index_url': 'https://download.pytorch.org/whl/cpu', 'torchvision': 'torchvision==0.25.*', 'torchaudio': 'torchaudio==2.10.*'}
+    >>> companion_pins('2.7.1+cu118')['torchvision'], companion_pins('2.7.1')['index_url']
+    ('torchvision==0.22.*', '')
+    """
+    base, _, local = torch_version.partition('+')
+    parts = base.split('.')
+    out = {'index_url': f'https://download.pytorch.org/whl/{local}' if local else ''}
+    if len(parts) >= 2 and parts[0] == '2' and parts[1].isdigit():
+        minor = int(parts[1])
+        out['torchvision'] = f'torchvision==0.{minor + 15}.*'
+        out['torchaudio'] = f'torchaudio==2.{minor}.*'
+    return out
+
+
+def _installed_version(name: str) -> Optional[str]:
+    from importlib import metadata
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _loaded_distributions() -> Dict[str, Optional[str]]:
+    """Installed distributions whose top-level package is imported in this process, with versions."""
+    from importlib import metadata
+    try:
+        pkg_dists = metadata.packages_distributions()
+    except Exception:
+        return {}
+    dists = {d for mod in list(sys.modules) if '.' not in mod for d in pkg_dists.get(mod, [])}
+    return {d: _installed_version(d) for d in dists}
+
+
 # ---- pip --------------------------------------------------------------------------------
 def _pypi_mirror() -> str:
     try:
@@ -157,11 +195,21 @@ def pip_install(reqs: Sequence[str], log: Optional[Callable[[str], None]] = None
     other = [r for r in reqs if r not in torch_reqs]
     batches = []
     if torch_reqs:
-        prof = torch_profile()
-        log(f'torch build: {prof["name"]} ({prof["index_url"]})')
-        pinned = {requirement_name(r): r for r in prof['requirements']}
-        tr = [pinned.get(requirement_name(r), requirement_name(r)) for r in torch_reqs]
-        batches.append((tr, ['--index-url', prof['index_url']]))
+        installed = _installed_version('torch')
+        names = {_norm(requirement_name(r)) for r in torch_reqs}
+        if installed and 'torch' not in names:
+            # only torchvision / torchaudio: match the torch that is there (CPU or CUDA build)
+            pins = companion_pins(installed)
+            log(f'torch {installed} is installed; adding {", ".join(sorted(names))} for it')
+            tr = [pins.get(n, n) for n in sorted(names)]
+            index = pins['index_url'] or torch_profile()['index_url']
+            batches.append((tr, ['--index-url', index]))
+        else:
+            prof = torch_profile()
+            log(f'torch build: {prof["name"]} ({prof["index_url"]})')
+            pinned = {requirement_name(r): r for r in prof['requirements']}
+            tr = [pinned.get(requirement_name(r), requirement_name(r)) for r in torch_reqs]
+            batches.append((tr, ['--index-url', prof['index_url']]))
     if other:
         mirror = _pypi_mirror()
         batches.append((other, ['--index-url', mirror] if mirror else []))
@@ -199,11 +247,19 @@ def ensure_requirements(module_name: str, reqs: Sequence[str]) -> None:
         raise ModuleRunError(f'{module_name} needs: {", ".join(miss)}. Install: {pip_command(miss)} '
                              '(or turn on Settings > General > Install missing libraries automatically).')
     LOGGER.info(f'{module_name}: installing {", ".join(miss)} ...')
+    loaded = _loaded_distributions()
     try:
         pip_install(miss)
     except Exception as e:
         raise ModuleRunError(f'{module_name}: could not install {", ".join(miss)} ({e}). '
                              f'Run: {pip_command(miss)}') from e
+    # pip may have replaced a package this process already imported (e.g. torch pulled in by a
+    # dependency): the old copy stays in memory and mixing it with the new files breaks
+    # (torchvision::nms does not exist, DLL errors). Only a restart fixes that.
+    changed = sorted(d for d, v in loaded.items() if _installed_version(d) != v)
+    if changed:
+        raise ModuleRunError(f'{module_name}: installed {", ".join(miss)}, which also updated '
+                             f'{", ".join(changed)} that is already loaded. Restart PDF Translator.')
 
 
 def main(argv=None) -> int:

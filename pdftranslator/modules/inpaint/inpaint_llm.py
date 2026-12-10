@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from .base import InpainterBase, register_inpainter
+from ..exceptions import LLMUserActionRequiredError, ModuleRunError
 
 PROMPT = ('Remove all text inside the masked area of this image (letters, numbers, labels, captions) and '
           'fill it with the background that would be behind it, continuing lines, textures and colours of '
@@ -148,7 +149,7 @@ class LLMInpaint(InpainterBase):
     def _request(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
         prov, url, key, model = self._target()
         if not model:
-            raise RuntimeError('image model is empty (inpainter settings)')
+            raise ModuleRunError(f'{self.name}: image model is empty (inpainter settings)')
         h, w = img.shape[:2]
         limit = int(self.get_param_value('max resolution') or 0)
         s = limit / max(h, w) if limit and max(h, w) > limit else 1.0
@@ -182,6 +183,8 @@ class LLMInpaint(InpainterBase):
                 out = self._request(img, mask)
                 time.sleep(max(0.0, float(self.get_param_value('delay') or 0)))
                 return out
+            except (ModuleRunError, LLMUserActionRequiredError):
+                raise   # settings / sign-in problem: retrying cannot help
             except Exception as e:
                 err = e
                 if 'auth failed' in str(e) or 'Sign in' in str(e):

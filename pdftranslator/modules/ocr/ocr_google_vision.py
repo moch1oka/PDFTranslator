@@ -92,7 +92,8 @@ class OCRGoogleVisionAPI(OCRBase):
         self.last_request_time = 0
 
     def send_to_google_vision(self, image_buffer: bytes):
-        VISION_API_URL = f"https://vision.googleapis.com/v1/images:annotate?key={self.api_key}"
+        # the key goes in a header, not the URL: httpx errors quote the URL (and would log the key)
+        VISION_API_URL = "https://vision.googleapis.com/v1/images:annotate"
 
         image_content = base64.b64encode(image_buffer).decode("utf-8")
 
@@ -117,7 +118,8 @@ class OCRGoogleVisionAPI(OCRBase):
             }
 
         headers = {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "X-goog-api-key": self.api_key,
         }
 
         client_kwargs = {'headers': headers} 
@@ -140,8 +142,14 @@ class OCRGoogleVisionAPI(OCRBase):
                 response.raise_for_status() 
 
                 return response.json()
+            except httpx.HTTPStatusError as e:
+                try:
+                    msg = e.response.json()["error"]["message"]
+                except Exception:
+                    msg = e.response.text[:300]
+                raise Exception(f"Google Vision API error {e.response.status_code}: {msg}") from None
             except httpx.HTTPError as e:
-                raise Exception(f"Error during request to Google Vision API: {e}")
+                raise Exception(f"Error during request to Google Vision API: {type(e).__name__}: {e}") from None
 
     def extract_text_and_coordinates(self, annotations):
         text_with_coords = []
@@ -183,6 +191,9 @@ class OCRGoogleVisionAPI(OCRBase):
         return json.dumps(formatted_result, indent=4, ensure_ascii=False)
 
     def ocr_img(self, img: np.ndarray, **kwargs) -> str:
+        if not (self.api_key or '').strip():
+            from pdftranslator.modules.exceptions import ModuleRunError
+            raise ModuleRunError('google_vision needs a Google Cloud Vision API key (OCR settings > api_key).')
         if self.debug_mode:
             self.logger.debug(f'Starting OCR on image of shape: {img.shape}')
         self._respect_delay()
@@ -216,9 +227,9 @@ class OCRGoogleVisionAPI(OCRBase):
                     self.logger.warning('Empty image for OCR')
                 return ''
         except Exception as e:
-            if self.debug_mode:
-                self.logger.error(f"OCR error: {str(e)}")
-            return ''
+            # report the failure (BT returned '' here, which looks like "no text")
+            from pdftranslator.modules.exceptions import ModuleRunError
+            raise ModuleRunError(f'google_vision: {e}') from e
 
     def _apply_no_uppercase(self, text: str) -> str:
         def process_sentence(sentence):

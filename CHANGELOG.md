@@ -7,6 +7,15 @@
   CPU, `-Torch` để ép), `launch_win.bat` để mở. `python -m pdftranslator.utils.package_installer torch`.
 - Module thiếu thư viện thì tự `pip install` khi chọn (torch đúng bản CUDA/CPU, mirror PyPI); model tự
   tải theo danh sách kiểu BT (nhiều file, zip, sha256 được nhớ theo cỡ + ngày sửa, mirror Hugging Face).
+- Sửa sau khi chạy thử thật từng module:
+  - Translator không có model (deepl, …) giờ cũng tự cài thư viện trước khi dịch.
+  - Cài thêm `torchvision`/`torchaudio` lấy đúng bản đi với torch đang có (không cài lại torch); pip
+    đổi một gói đang nạp thì báo khởi động lại thay vì chạy tiếp với thư viện lệch bản.
+  - `google_screen_ai_ocr` tự tải thành phần ScreenAI; `google_vision` gửi key qua header (không lọt
+    vào log), báo thiếu key / lỗi API thay vì trả chuỗi rỗng; `stariver_ocr` báo thiếu tài khoản,
+    không ghi file lỗi vào thư mục đang đứng.
+  - `llm_inpaint` không thử lại lỗi cấu hình; lỗi HTTP của LLM chỉ ghi lý do ngắn (không in cả
+    trang HTML) kèm địa chỉ đã gọi.
 - OCR từ BallonsTranslator: `mit48px`, `mit48px_ctc`, `manga_ocr`, `ppv6_onnx`, `PaddleOCRVLManga`,
   `hayai_ocr_v2_7_supernova`, `google_vision`, `google_lens_exp`, `google_screen_ai_ocr`, `stariver_ocr` (chạy trên từng dòng
   như OCR của app; dòng dọc được xoay).

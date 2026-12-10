@@ -165,7 +165,9 @@ class BaseModule:
 
     def prepare(self) -> None:
         """Install missing ``dependencies`` (Settings > General > auto install) and download
-        model files, as BT does when a module is first used."""
+        model files, as BT does when a module is first used. Runs once per instance."""
+        if getattr(self, '_prepared', False):
+            return
         deps = list(type(self).dependencies or [])
         if deps:
             from pdftranslator.utils.package_installer import ensure_requirements
@@ -177,6 +179,7 @@ class BaseModule:
                 ensure_files(self.download_file_list)
             except ModelDownloadError as e:
                 raise ModuleRunError(f'{self.name}: {e}') from e
+        self._prepared = True
 
     def load_model(self):
         aquire_model_loading_lock()

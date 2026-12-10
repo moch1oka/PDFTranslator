@@ -313,6 +313,9 @@ class BaseTranslator(BaseModule):
     def translate(self, src_list: List[str]) -> List[str]:
         if not self.all_model_loaded():
             self.load_model()
+        else:
+            # translators without a model never call load_model: install their packages here
+            self.prepare()
         self.check_languages()
         out: List[str] = []
         batch: List[str] = []

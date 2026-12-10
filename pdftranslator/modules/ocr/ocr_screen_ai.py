@@ -338,6 +338,7 @@ class OCRScreenAI(OCRBase):
     """
     _line_only = False
     _load_model_keys = {'model'}
+    download_on_load = True   # Chrome's ScreenAI component (CIPD zip) into data/models/screen_ai
 
     dependencies = ['protobuf>=4.0.0', 'pillow>=9.0.0']
 

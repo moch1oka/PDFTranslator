@@ -17,6 +17,33 @@ import requests
 from .base import LOGGER
 
 
+
+def _error_text(r) -> str:
+    """Short reason from an error response: the API's message, not a whole HTML page.
+
+    >>> class R:
+    ...     headers = {'content-type': 'text/html'}; text = '<html><body>x</body></html>'
+    >>> _error_text(R())
+    'an HTML page, not an API answer'
+    >>> R.headers = {'content-type': 'application/json'}; R.text = '{}'
+    >>> R.json = lambda self: {'error': {'message': 'bad model'}}
+    >>> _error_text(R())
+    'bad model'
+    """
+    ctype = str((getattr(r, 'headers', None) or {}).get('content-type') or '').lower()
+    text = str(getattr(r, 'text', '') or '').strip()
+    if 'html' in ctype or text[:20].lower().lstrip().startswith(('<html', '<!doctype')):
+        return 'an HTML page, not an API answer'
+    try:
+        j = r.json()
+        err = j.get('error') if isinstance(j, dict) else None
+        msg = err.get('message') if isinstance(err, dict) else err if isinstance(err, str) else None
+        if msg:
+            return str(msg)[:300]
+    except Exception:
+        pass
+    return text[:300]
+
 class LLMError(RuntimeError):
     pass
 
@@ -125,8 +152,11 @@ class LLMClient:
                     body.pop('response_format')  # provider without JSON mode / schemas: not an attempt
                     continue
                 if r.status_code >= 400:
-                    raise LLMError(f'LLM HTTP {r.status_code}: {r.text[:300]}')
-                data = r.json()
+                    raise LLMError(f'LLM HTTP {r.status_code} from {self._endpoint()}: {_error_text(r)}')
+                try:
+                    data = r.json()
+                except ValueError:
+                    raise LLMError(f'{self._endpoint()} did not answer JSON ({_error_text(r)}): is it an OpenAI-compatible API?')
                 return data['choices'][0]['message']['content'] or ''
             except LLMError as e:
                 if 'auth failed' in str(e):

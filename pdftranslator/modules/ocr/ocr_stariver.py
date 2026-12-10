@@ -113,8 +113,8 @@ class OCRStariver(OCRBase):
             "Password": self.Password
         }).json()
         if response.get('Status', -1) != "Success":
-            error_msg = f'stariver ocr 登录失败，错误信息：{response.get("ErrorMsg", "")}'
-            raise   Exception(error_msg)
+            from pdftranslator.modules.exceptions import ModuleRunError
+            raise ModuleRunError(f'stariver_ocr: sign-in failed: {response.get("ErrorMsg", "")}')
         token = response.get('Token', '')
         if token != '':
             self.logger.info(f'登录成功，token前10位：{token[:10]}')
@@ -122,6 +122,11 @@ class OCRStariver(OCRBase):
         return token
 
     def ocr_img(self, img: np.ndarray, **kwargs) -> str:
+        user, pwd = (self.User or '').strip(), (self.Password or '').strip()
+        if not user or not pwd or '填入你的用户名' in user or '填入你的密码' in pwd:
+            from pdftranslator.modules.exceptions import ModuleRunError
+            raise ModuleRunError('stariver_ocr needs a Stariver (starivercs.cn) account: set User and Password '
+                                 'in the OCR settings.')
         self.update_token_if_needed() # 在向服务器发送请求前尝试更新 Token
         return self.ocr(img)
 
@@ -146,21 +151,19 @@ class OCRStariver(OCRBase):
         response = requests.post(self.url, data=json.dumps(payload))
 
         if response.status_code != 200:
-            print(f'stariver ocr 请求失败，状态码：{response.status_code}')
-            if response.json().get('Code', -1) != 0:
-                print(f'stariver ocr 错误信息：{response.json().get("Message", "")}')
-                with open('stariver_ocr_error.txt', 'w', encoding='utf-8') as f:
-                    f.write(response.text)
-            raise ValueError('stariver ocr 请求失败。')
+            # BT printed this and wrote stariver_ocr_error.txt into the working directory
+            try:
+                msg = response.json().get('Message', '') or response.text[:300]
+            except ValueError:
+                msg = response.text[:300]
+            from pdftranslator.modules.exceptions import ModuleRunError
+            raise ModuleRunError(f'stariver_ocr: HTTP {response.status_code}: {msg}')
 
         response_data = response.json()['Data']
 
         if self.debug:
-            id = response.json().get('RequestID', '')
-            file_name = f"stariver_ocr_response_{id}.json"
-            print(f"stariver ocr 请求成功，响应数据已保存至{file_name}")
-            with open(file_name, 'w', encoding='utf-8') as f:
-                json.dump(response_data, f, ensure_ascii=False, indent=4)
+            self.logger.debug(f'stariver ocr response {response.json().get("RequestID", "")}: '
+                              f'{json.dumps(response_data, ensure_ascii=False)[:2000]}')
 
         texts_list = ["".join(block.get('texts', '')).strip()
                       for block in response_data.get('text_block', [])]
