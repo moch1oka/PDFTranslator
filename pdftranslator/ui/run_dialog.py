@@ -336,6 +336,9 @@ class RunPipelineDialog(QDialog):
         ocr = Collapsible(self.tr('OCR'))
         self.force_ocr = QCheckBox()
         self.force_ocr.setChecked(m.force_ocr)
+        self.force_ocr.setToolTip(self.tr(
+            "Read again the boxes that already have text, including the boxes of a scanned page's hidden OCR "
+            'layer (its text is often wrong): the OCR module reads them from the image.'))
         ocr.add_row(self.tr('OCR boxes that already have text'), self.force_ocr)
         inp = Collapsible(self.tr('Inpainting'))
         note = QLabel(self.tr('Module options: the settings button next to the inpainter.'))

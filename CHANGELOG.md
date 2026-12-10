@@ -7,6 +7,14 @@
   CPU, `-Torch` để ép), `launch_win.bat` để mở. `python -m pdftranslator.utils.package_installer torch`.
 - Module thiếu thư viện thì tự `pip install` khi chọn (torch đúng bản CUDA/CPU, mirror PyPI); model tự
   tải theo danh sách kiểu BT (nhiều file, zip, sha256 được nhớ theo cỡ + ngày sửa, mirror Hugging Face).
+- Sách scan có lớp OCR sẵn (cuốn Giải phẫu): dấu thanh mà lớp OCR cũ đọc thành chữ rác riêng
+  (`1 •`, `* * A`, `Ấ` trên dòng tiêu đề) không còn thành box nhỏ đè lên dấu; chỉ bỏ mẩu ≤ 3 chữ/số,
+  nhỏ hơn 0,65 lần dòng chữ thật nó nằm trên, của lớp OCR ẩn (cả cuốn 730 trang: 18 mẩu, toàn rác).
+- "OCR boxes that already have text" (Force OCR) nay đọc lại cả box của lớp OCR ẩn bằng module OCR
+  đang chọn, từ ảnh gốc, từng dòng ("ngưòi … cuôn Giải phân" → "người … cuốn Giải phẫu"); dòng nào
+  module không đọc được thì giữ chữ cũ. Trước đây OCR chỉ chạy trên box lấy từ ảnh.
+- `google_lens_exp`, `google_vision`: không chèn dấu cách sau mọi dấu câu nữa ("3.6.", "(H.5)",
+  "PGS.TS.", "2,5 cm" giữ nguyên).
 - Sửa sau khi chạy thử thật từng module:
   - Translator không có model (deepl, …) giờ cũng tự cài thư viện trước khi dịch.
   - Cài thêm `torchvision`/`torchaudio` lấy đúng bản đi với torch đang có (không cài lại torch); pip

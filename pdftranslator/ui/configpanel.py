@@ -249,7 +249,10 @@ def detection_globals() -> QGroupBox:
 
 def ocr_globals() -> QGroupBox:
     g, f = _group('OCR (all engines)')
-    f.addRow('OCR boxes that already have text', _check(pcfg.module, 'force_ocr'))
+    f.addRow('OCR boxes that already have text', _check(
+        pcfg.module, 'force_ocr', 'Read again the boxes that already have text, including the boxes of a scanned '
+                                  "page's hidden OCR layer (its text is often wrong): the OCR module reads them "
+                                  'from the image.'))
     return g
 
 

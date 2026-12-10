@@ -524,10 +524,15 @@ class OCRLensAPI_exp(OCRBase):
         sentences = re.split(r"(?<=[.!?…])\s+", text)
         return " ".join(process_sentence(s) for s in sentences if s)
 
-    def _apply_punctuation_and_spacing(self, text: str) -> str:
-        """Corrects spacing around punctuation."""
+    @staticmethod
+    def _apply_punctuation_and_spacing(text: str) -> str:
+        """Drops spaces before punctuation. Lens gives the spaces between words itself; BT also
+        put a space after every mark, which broke "3.6.", "(H.7)", "PGS.TS." and "1,5".
+
+        >>> OCRLensAPI_exp._apply_punctuation_and_spacing('3.6. Các cử động (H.7) , 1,5 cm ; PGS.TS. Huy')
+        '3.6. Các cử động (H.7), 1,5 cm; PGS.TS. Huy'
+        """
         text = re.sub(r"\s+([,.!?…:;])", r"\1", text)
-        text = re.sub(r"([,.!?…:;])(?=[^\s,.!?…:;])", r"\1 ", text)
         text = re.sub(r"\s+", " ", text)
         return text.strip()
 

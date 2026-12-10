@@ -244,9 +244,14 @@ class OCRGoogleVisionAPI(OCRBase):
 
         return ' '.join(processed_sentences)
 
-    def _apply_punctuation_and_spacing(self, text: str) -> str:
+    @staticmethod
+    def _apply_punctuation_and_spacing(text: str) -> str:
+        """Drops spaces before punctuation (BT also added one after every mark: "3. 6.", "1, 5").
+
+        >>> OCRGoogleVisionAPI._apply_punctuation_and_spacing('3.6. Các cử động (H.7) , 1,5 . . .')
+        '3.6. Các cử động (H.7), 1,5...'
+        """
         text = re.sub(r'\s+([,.!?…])', r'\1', text)
-        text = re.sub(r'([,.!?…])(?!\s)(?![,.!?…])', r'\1 ', text)
         text = re.sub(r'([,.!?…])\s+([,.!?…])', r'\1\2', text)
         return text.strip()
 

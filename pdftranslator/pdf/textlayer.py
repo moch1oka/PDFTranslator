@@ -415,6 +415,48 @@ def _drop_lead_noise(spans: List[dict]) -> List[dict]:
     return spans[lead[k]:] if nxt.isalnum() or nxt in '\'"‘“(' else spans
 
 
+def _drop_mark_fragments(lines: List[RawLine]) -> List[RawLine]:
+    """A scan's OCR layer can read the tone marks above a big bold line as tiny text of their
+    own ("1 •", "* * A", "Ấ", "•/" over "Những người tham gia biên soạn..."): each became a box
+    over an accent. Hidden fragments of at most 3 letters/digits, under 0.65x the size of a
+    hidden line they sit on (mostly inside it) are dropped. Visible text is never touched.
+
+    >>> from types import SimpleNamespace as L
+    >>> title = L(hidden=True, direction='h', angle=0, size=13.0, text='Những ngưòi tham gia', bbox=[103, 56.6, 430, 71])
+    >>> marks = [L(hidden=True, direction='h', angle=0, size=5.6, text=t, bbox=[x, 56.0, x + 10, 62.1])
+    ...          for t, x in (('1 •', 171), ('* * A', 241), ('•/ *', 349))]
+    >>> [l.text for l in _drop_mark_fragments([title] + marks)]
+    ['Những ngưòi tham gia']
+    >>> caption = L(hidden=True, direction='h', angle=0, size=5.6, text='Hình 1', bbox=[120, 80, 150, 86])
+    >>> word = L(hidden=True, direction='h', angle=0, size=5.6, text='động', bbox=[200, 56, 215, 62])
+    >>> [l.text for l in _drop_mark_fragments([title, caption, word])]
+    ['Những ngưòi tham gia', 'Hình 1', 'động']
+    >>> dot = L(hidden=True, direction='h', angle=0, size=56.0, text='•', bbox=[268, 874, 301, 949])
+    >>> now = L(hidden=True, direction='h', angle=0, size=14.7, text='now', bbox=[270, 900, 300, 915])
+    >>> [l.text for l in _drop_mark_fragments([dot, now])]
+    ['•', 'now']
+    """
+    def inside(f, big) -> bool:
+        fb, bb = f.bbox, big.bbox
+        h = max(fb[3] - fb[1], 1e-6)
+        oy = min(fb[3], bb[3]) - max(fb[1], bb[1])
+        cx = (fb[0] + fb[2]) / 2
+        return oy >= 0.5 * h and bb[0] <= cx <= bb[2]
+
+    # the line under the fragment must be real text: a giant OCR'd glyph ("•" at 56 pt over a
+    # picture) must not swallow real small words next to it ("now", "TOM")
+    bigs = [l for l in lines if l.hidden and l.direction == 'h' and not l.angle
+            and sum(c.isalnum() for c in l.text) >= 4]
+    out = []
+    for l in lines:
+        if l.hidden and l.direction == 'h' and not l.angle \
+                and sum(c.isalnum() for c in l.text) <= 3 \
+                and any(b is not l and l.size < 0.65 * b.size and inside(l, b) for b in bigs):
+            continue
+        out.append(l)
+    return out
+
+
 def extract_lines(page: fitz.Page, images: Sequence[ImageInfo] = (), text_dict: Optional[dict] = None) -> List[RawLine]:
     """``text_dict``: the page's ``get_text('dict')`` from the PDF cache (pdf/cache.py), read
     from the page when None."""
@@ -519,6 +561,7 @@ def extract_lines(page: fitz.Page, images: Sequence[ImageInfo] = (), text_dict: 
                 if o.bbox[0] - rl.bbox[2] >= 0.4 * o.size:
                     bullet_cols.append((rl.bbox[0], o.bbox[0]))
     _strip_inline_bullets(out, bullet_cols)
+    out = _drop_mark_fragments(out)
     out = _join_split_rows(out)
     for rl in out:
         best, best_a = None, 0.0

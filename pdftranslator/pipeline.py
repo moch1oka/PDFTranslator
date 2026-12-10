@@ -6,6 +6,7 @@ check runs on a page range afterwards. ``finish_code`` bits let CONTINUE skip do
 """
 from __future__ import annotations
 
+import copy
 import re
 import threading
 from dataclasses import dataclass, field
@@ -140,11 +141,23 @@ class Pipeline:
                 self.proj.save_mask(i, xref, occ, mask)
 
     def run_ocr(self, i: int, opts: RunOptions) -> None:
+        """OCR boxes read from images that have no text yet; with ``force_ocr`` every image box
+        and the boxes of a scan's hidden OCR layer (``pdf_hidden``), whose text came from some
+        earlier OCR and is often wrong ("ngưòi" for "người"): the OCR module reads them again
+        from the original pixels, line by line. A hidden box the module reads nothing in keeps
+        its layer text."""
         page = self.proj.page(i)
-        todo = [b for b in page.blocks if not b.locked and b.source == 'image'
-                and (opts.force_ocr or not b.has_text())]
-        if todo:
-            self.modules.get('ocr').ocr_page(self.proj, i, todo, self.stop_event)
+        todo = [b for b in page.blocks if not b.locked and (
+            (b.source == 'image' and (opts.force_ocr or not b.has_text()))
+            or (b.source == 'pdf_hidden' and opts.force_ocr))]
+        if not todo:
+            return
+        before = {id(b): (list(b.text), copy.deepcopy(b.lines), list(b.xyxy), b.font_size, b.line_spacing)
+                  for b in todo if b.source == 'pdf_hidden'}
+        self.modules.get('ocr').ocr_page(self.proj, i, todo, self.stop_event)
+        for b in todo:
+            if id(b) in before and not b.has_text():
+                b.text, b.lines, b.xyxy, b.font_size, b.line_spacing = before[id(b)]
 
     def mark_keep_original(self, i: int) -> int:
         """Flag blocks already written in the target language, or with nothing to translate
